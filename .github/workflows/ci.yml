@@ -29,6 +29,30 @@ jobs:
       - run: npm install --global pnpm@10.0.0
       - run: npm ci
       - run: npm run verify:ci
+      - run: npx playwright install --with-deps --only-shell chromium
+      - name: Test long-session streaming against the production build
+        env:
+          AGENT_WEB_URL: http://127.0.0.1:3000
+          AGENT_DATABASE_URL: postgresql://fixture:fixture@127.0.0.1:1/browser_fixture
+        run: |
+          node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port 3000 > /tmp/open-agent-production-ci.log 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent "$AGENT_WEB_URL/" >/dev/null; then
+              npm run test:e2e -- --workers=1 --grep '@browser-performance'
+              exit 0
+            fi
+            sleep 1
+          done
+          tail -100 /tmp/open-agent-production-ci.log
+          exit 1
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: browser-performance-failure-evidence
+          path: test-results/
+          retention-days: 7
 
   browser:
     runs-on: ubuntu-latest
@@ -60,7 +84,7 @@ jobs:
           done
           tail -200 /tmp/open-agent-ci.log
           exit 1
-      - run: npm run test:e2e
+      - run: npm run test:e2e -- --grep-invert '@browser-performance'
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

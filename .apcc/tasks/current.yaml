@@ -547,7 +547,7 @@ items:
     statusChangedAt: 2026-12-02T14:17:47.739Z
   - id: publish-eve-baseline-alpha20
     name: 发布 Eve 升级前的 alpha.20 基线
-    summary: 复核当前源码和 SDK，统一版本，验证 GitHub CI、发布归档及沙箱镜像，作为下一轮 Eve 升级的比较基线。
+    summary: 发布 Eve 0.85.0 的 alpha.20 基线。生产构建与文档已通过。长会话性能用例改用生产构建和单浏览器执行，保留原交互与延迟断言，等待完整 CI 后创建 prerelease。
     status: in_progress
     planRef: maintenance-followups
     parentTaskId: null
@@ -556,5 +556,5 @@ items:
     pinned: false
     pinnedReason: null
     createdAt: 2026-12-02T15:05:59.288Z
-    updatedAt: 2026-12-02T15:05:59.288Z
+    updatedAt: 2026-12-02T15:21:30.525Z
     statusChangedAt: 2026-12-02T15:05:59.288Z

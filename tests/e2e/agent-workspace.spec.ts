@@ -542,7 +542,7 @@ test("a burst of file input remains incremental without blocking the composer", 
   expect(longest).toBeLessThan(1000);
 });
 
-test("a long conversation stays responsive during sustained file input", async ({ page }) => {
+test("a long conversation stays responsive during sustained file input", { tag: "@browser-performance" }, async ({ page }) => {
   const f = fixtures.get(page)!;
   f.seed(120, "native-thread", (index) => {
     const turnId = `history-${index}`;
