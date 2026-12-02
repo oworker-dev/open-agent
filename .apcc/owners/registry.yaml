@@ -1,0 +1,8 @@
+items:
+  - id: codex-maintainer
+    name: Codex Maintainer
+    kind: agent
+    status: active
+    aliases: []
+    createdAt: 2026-11-16T20:03:00.648Z
+    updatedAt: 2026-11-16T20:03:00.648Z

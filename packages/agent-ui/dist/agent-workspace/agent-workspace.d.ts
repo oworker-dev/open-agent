@@ -1,19 +1,22 @@
 import { type SessionStreamEvent } from "eve/client";
-import type { AgentAssetEndpoint, AgentDeliverableEndpoint, AgentModelOption, AgentSessionAsset, AgentSessionInspector, AgentSessionDeliverable, AgentSubagentController, AgentSubagentLoader, AgentThread, AgentThreadPreferences, AgentWorkspaceClientConfig, AgentWorkspaceMailbox } from "./contracts.js";
+import type { AgentAssetEndpoint, AgentDeliverableEndpoint, AgentModelOption, AgentSessionAsset, AgentSessionInspector, AgentSessionDeliverable, AgentSubagentController, AgentSubagentLoader, AgentThread, AgentThreadPreferences, AgentWorkspaceClientConfig, AgentWorkspaceConfig, AgentWorkspaceMailbox } from "./contracts.js";
 import { type AgentThreadStorage } from "./thread-storage.js";
 import { type AgentToolRenderers } from "./tool-renderers.js";
-export declare function AgentWorkspace({ assetEndpoint, client, commands, defaultPreferences, deliverableEndpoint, extensions, hostSlots, initialSubagentSessionId, initialThreadId, inspectSession, loadSubagents, controlSubagent, mailbox, models, mentions, onEvent, onOpenAsset, onDeleteThread, onActiveSubagentChange, onActiveThreadChange, onOpenDeliverable, onStorageError, productName, reasoningLevels, runtimeStatus, storageKey, threadStorage, toolRenderers, }: {
+export declare function AgentWorkspace({ assetEndpoint, client, commands, defaultPreferences, deliverableEndpoint, turnDeliverableRenderer, onOpenHostDeliverable, extensions, hostSlots, composerPlaceholder, approvalRenderer, layout, ref, initialSubagentSessionId, initialThreadId, inspectSession, loadSubagents, controlSubagent, mailbox, models, mentions, onEvent, onOpenAsset, onDeleteThread, onActiveSubagentChange, onActiveThreadChange, onOpenDeliverable, onStorageError, productName, reasoningLevels, runtimeStatus, storageKey, threadStorage, toolRenderers, welcome, }: {
     readonly agentName?: string;
     readonly assetEndpoint?: AgentAssetEndpoint;
     readonly client?: AgentWorkspaceClientConfig;
     readonly commands?: readonly import("./contracts.js").AgentPromptMenuItem[];
     readonly defaultPreferences: AgentThreadPreferences;
     readonly deliverableEndpoint?: AgentDeliverableEndpoint;
+    readonly turnDeliverableRenderer?: AgentWorkspaceConfig["turnDeliverableRenderer"];
+    readonly onOpenHostDeliverable?: AgentWorkspaceConfig["onOpenHostDeliverable"];
     readonly extensions?: readonly import("./contracts.js").AgentExtensionInfo[];
-    readonly hostSlots?: {
-        readonly sidebarFooter?: React.ReactNode;
-        readonly threadHeaderEnd?: React.ReactNode;
-    };
+    readonly hostSlots?: import("./contracts.js").AgentWorkspaceHostSlots;
+    readonly composerPlaceholder?: string;
+    readonly approvalRenderer?: React.ComponentType<import("./contracts.js").AgentApprovalRendererProps>;
+    readonly layout?: import("./contracts.js").AgentWorkspaceLayout;
+    readonly ref?: React.Ref<import("./contracts.js").AgentWorkspaceHandle>;
     readonly initialSubagentSessionId?: string;
     readonly initialThreadId?: string | null;
     readonly inspectSession?: AgentSessionInspector;
@@ -35,5 +38,6 @@ export declare function AgentWorkspace({ assetEndpoint, client, commands, defaul
     readonly storageKey?: string;
     readonly threadStorage?: AgentThreadStorage;
     readonly toolRenderers?: AgentToolRenderers;
+    readonly welcome?: import("./contracts.js").AgentWorkspaceWelcome;
 }): import("react/jsx-runtime").JSX.Element;
 //# sourceMappingURL=agent-workspace.d.ts.map

@@ -1,1 +1,1 @@
-{"version":3,"file":"markdown-text.d.ts","sourceRoot":"","sources":["../../src/assistant-ui/markdown-text.tsx"],"names":[],"mappings":"AA2BA,eAAO,MAAM,YAAY,oFAAyB,CAAC;AAOnD,wBAAgB,kBAAkB,CAAC,EAAE,IAAI,EAAE,EAAE;IAAE,QAAQ,CAAC,IAAI,EAAE,MAAM,CAAA;CAAE,2CAwBrE"}
+{"version":3,"file":"markdown-text.d.ts","sourceRoot":"","sources":["../../src/assistant-ui/markdown-text.tsx"],"names":[],"mappings":"AA2BA,eAAO,MAAM,YAAY,oFAAyB,CAAC;AAOnD,eAAO,MAAM,kBAAkB,iDAA8C;IAAE,QAAQ,CAAC,IAAI,EAAE,MAAM,CAAA;CAAE,6CAwBpG,CAAC"}

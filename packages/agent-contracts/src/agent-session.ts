@@ -145,8 +145,10 @@ export type AgentSessionSteerRequest = {
   readonly clientMessageId: string;
   readonly message: string;
   readonly operationId: string;
-  readonly expectedTurnId?: string;
-  readonly preferences?: {
+  /** The observed active turn to steer; never target an unrelated running turn. */
+  readonly expectedTurnId: string;
+  /** Complete preference snapshot validated against the host's published runtime config. */
+  readonly preferences: {
     readonly executionMode: "automation" | "cautious" | "standard";
     readonly modelId: string;
     readonly reasoning: string;

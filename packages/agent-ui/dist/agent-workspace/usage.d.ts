@@ -2,10 +2,9 @@ import type { SessionStreamEvent } from "eve/client";
 export type AgentUsageSummary = {
     readonly cacheReadTokens: number;
     readonly cacheWriteTokens: number;
-    readonly contextInputTokens: number;
+    readonly contextInputTokens: number | undefined;
     readonly costUsd: number;
     readonly inputTokens: number;
-    readonly isEstimated: boolean;
     readonly outputTokens: number;
     readonly steps: number;
 };

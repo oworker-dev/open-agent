@@ -22,7 +22,7 @@ export type AgentTurnFailure = {
     readonly retryable?: boolean;
     readonly statusCode?: number;
 };
-export type AgentFailureCategory = "network" | "provider" | "timeout" | "unknown";
+export type AgentFailureCategory = "input-budget" | "network" | "provider" | "timeout" | "unknown";
 export declare function classifyAgentFailure(failure: AgentTurnFailure): AgentFailureCategory;
 export declare function isRetryableAgentFailure(failure: AgentTurnFailure): boolean;
 export type AgentTurnPresentation = {
@@ -85,6 +85,7 @@ export declare function syntheticMessageReceiptClientMessageId(event: Extract<Se
     type: "delivery.consumed";
 }>, _ordinal: number): string;
 export declare function unresolvedInputRequests(events: readonly SessionStreamEvent[], closedIds?: ReadonlySet<string>): readonly Interaction[];
+export declare function nextUnansweredApproval(requests: readonly Interaction[], events: readonly SessionStreamEvent[]): Interaction | undefined;
 export declare function hasUnresolvedInputRequests(events: readonly SessionStreamEvent[], closedIds?: ReadonlySet<string>): boolean;
 export declare function hasSettledLatestTurn(events: readonly SessionStreamEvent[]): boolean;
 export declare function hasTerminalSessionBoundary(events: readonly SessionStreamEvent[]): boolean;

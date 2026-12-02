@@ -14,9 +14,10 @@ export type AgentSessionOwner = {
 };
 
 export type AgentSessionOwnershipResult = "forbidden" | "missing" | "owned";
+type RuntimeConfigBinding = { readonly hostId: string; readonly ref?: string };
 
 export interface AgentSessionOwnershipStore {
-  claim(sessionId: string, owner: AgentSessionOwner): Promise<void>;
+  claim(sessionId: string, owner: AgentSessionOwner, binding?: RuntimeConfigBinding): Promise<void>;
   verify(sessionId: string, owner: AgentSessionOwner): Promise<AgentSessionOwnershipResult>;
   waitForOwnership(
     sessionId: string,
@@ -68,13 +69,13 @@ function postgresSessionOwnershipStore(
   };
 
   return {
-    async claim(sessionId, owner) {
+    async claim(sessionId, owner, binding) {
       assertIdentifierValue(sessionId, "sessionId");
       assertOwner(owner);
       await pool.query(
         `insert into ${table}
-          (session_id, tenant_id, principal_id, principal_type, issuer)
-         values ($1, $2, $3, $4, $5)
+          (session_id, tenant_id, principal_id, principal_type, issuer${binding ? ", runtime_config_host_id, applied_runtime_config_ref" : ""})
+         values ($1, $2, $3, $4, $5${binding ? ", $6, $7" : ""})
          on conflict (session_id) do nothing`,
         [
           sessionId,
@@ -82,6 +83,7 @@ function postgresSessionOwnershipStore(
           owner.principalId,
           owner.principalType,
           owner.issuer ?? null,
+          ...(binding ? [binding.hostId, binding.ref ?? null] : []),
         ],
       );
       const ownership = await verify(sessionId, owner);

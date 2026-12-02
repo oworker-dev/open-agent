@@ -55,6 +55,11 @@ export const runPolicyState = defineState<RunPolicyState>(
   }),
 );
 
+export const registeredRunPolicy = defineState<AgentRunPolicy | null>(
+  "open-agent.registered-run-policy.v1",
+  () => null,
+);
+
 type RunPolicyContext = {
   readonly session: {
     readonly auth: {
@@ -64,16 +69,16 @@ type RunPolicyContext = {
   };
 };
 
-export function readAgentRunPolicy(session: RunPolicyContext): AgentRunPolicy {
+export function readAgentRunPolicy(session: RunPolicyContext, limits?: AgentRunLimits): AgentRunPolicy {
   const value = session.session.auth.initiator?.attributes.agentRunPolicy ??
     session.session.auth.current?.attributes.agentRunPolicy;
-  if (typeof value !== "string") return {};
+  let policy: AgentRunPolicy = {};
   try {
-    const parsed: unknown = JSON.parse(value);
-    return parseAgentRunPolicy(parsed);
+    if (typeof value === "string") policy = parseAgentRunPolicy(JSON.parse(value));
   } catch {
-    return {};
+    // A malformed legacy snapshot uses the same defaults as an absent policy.
   }
+  return limits ? { ...policy, limits } : policy;
 }
 
 /** Strict parser shared by the public AgentRun API and the direct Eve channel. */

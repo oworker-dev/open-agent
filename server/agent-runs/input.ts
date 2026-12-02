@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
   type AgentRunInputResponse,
+  type AgentRunPolicy,
   type RespondAgentRunRequest,
   type JsonValue,
   type StartAgentRunRequest,
@@ -76,7 +77,10 @@ const respondSchema = z.object({
   inputResponses: z.array(inputResponseSchema).min(1).max(16),
 }).strict();
 
-export type ParsedStartAgentRun = StartAgentRunRequest & { readonly correlationId: string };
+export type ParsedStartAgentRun = StartAgentRunRequest & {
+  readonly correlationId: string;
+  readonly policyOverrides?: AgentRunPolicy;
+};
 export type ParsedRespondAgentRun = RespondAgentRunRequest & {
   readonly inputResponses: readonly AgentRunInputResponse[];
 };
@@ -111,9 +115,10 @@ export function parseStartAgentRun(
   }
 
   try {
+    const policyOverrides = parseAgentRunPolicy(parsed.data.policy ?? {});
     const policy = resolveAgentRunPolicy(
       parsed.data.profile,
-      parseAgentRunPolicy(parsed.data.policy ?? {}),
+      policyOverrides,
       undefined,
       config,
     );
@@ -126,6 +131,7 @@ export function parseStartAgentRun(
         metadata: parsed.data.metadata as Readonly<Record<string, JsonValue>> | undefined,
         outputSchema: parsed.data.outputSchema as Readonly<Record<string, JsonValue>> | undefined,
         policy,
+        policyOverrides,
       },
     };
   } catch {
@@ -133,9 +139,12 @@ export function parseStartAgentRun(
   }
 }
 
-export function requestFingerprint(request: ParsedStartAgentRun): string {
-  const { correlationId: _correlationId, idempotencyKey: _idempotencyKey, ...semanticRequest } = request;
-  return createHash("sha256").update(canonicalJson(semanticRequest)).digest("hex");
+export function requestFingerprint(request: ParsedStartAgentRun, runtimeConfigRef?: string): string {
+  const { correlationId: _correlationId, idempotencyKey: _idempotencyKey, policyOverrides, ...semanticRequest } = request;
+  return createHash("sha256").update(canonicalJson({
+    ...semanticRequest,
+    ...(runtimeConfigRef ? { runtimeConfigRef, policyOverrides: policyOverrides ?? {} } : {}),
+  })).digest("hex");
 }
 
 export function parseRespondAgentRun(

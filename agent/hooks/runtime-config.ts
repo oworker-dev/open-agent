@@ -3,8 +3,8 @@ import { initializeAgentRuntimeConfig } from "../lib/runtime-config.ts";
 
 export default defineHook({
   events: {
-    "session.started"(_event, ctx) {
-      initializeAgentRuntimeConfig(ctx);
+    async "session.started"(_event, ctx) {
+      await initializeAgentRuntimeConfig(ctx);
     },
   },
 });

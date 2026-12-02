@@ -53,8 +53,11 @@ export type AgentThreadStorage = {
   loadThreadWindow?(
     storageKey: string,
     threadId: string,
-    options?: { readonly before?: number; readonly limit?: number },
+    options?: { readonly before?: number; readonly limit?: number; readonly inlineToolOutputs?: readonly string[]; readonly signal?: AbortSignal },
   ): Promise<{ readonly thread: AgentThread; readonly window: AgentTranscriptWindow } | undefined>;
+  loadToolOutput?(
+    storageKey: string, threadId: string, eventId: string, callId: string, signal?: AbortSignal,
+  ): Promise<{ readonly output: unknown }>;
   /** Rebuilds an unverified settled Eve transcript on the host/server. */
   repairThread?(storageKey: string, threadId: string): AgentThread | undefined | Promise<AgentThread | undefined>;
   save(storageKey: string, collection: AgentThreadCollection): void | Promise<void>;
@@ -415,6 +418,7 @@ function parseTranscriptWindow(value: unknown): AgentTranscriptWindow | undefine
       typeof value.total !== "number" || !Number.isSafeInteger(value.total) || value.total < value.endIndex ||
       typeof value.hasMoreBefore !== "boolean") return undefined;
   return {
+    ...(typeof value.compacted === "boolean" ? { compacted: value.compacted } : {}),
     endIndex: value.endIndex,
     hasMoreBefore: value.hasMoreBefore,
     startIndex: value.startIndex,
@@ -652,6 +656,46 @@ export function threadEventCursor(event: SessionStreamEvent): number | undefined
   // cursor by fact count or checkpoint a partial commit.
   if (event.meta.next !== undefined) return event.meta.next;
   return event.meta.endOfLine === false ? undefined : event.meta.position.line + 1;
+}
+
+/** Check the materialized history against the absolute Eve cursor. A paged
+ * prefix may be absent, but an unexplained hole within the loaded range may
+ * not be treated as an observed source line. */
+export function hasThreadEventCheckpoint(thread: AgentThread): boolean {
+  const { events, session, transcriptWindow: window } = thread;
+  if (!events.length) return session.streamIndex === 0;
+  const last = events.at(-1)!;
+  if (threadEventCursor(last) !== session.streamIndex) return false;
+  if (window?.compacted) return true;
+  if (window?.compacted === false && window.hasMoreBefore) return false;
+
+  const first = events[0]!;
+  if (!window?.hasMoreBefore && (first.type !== "session.started" || first.meta.position.line !== 0)) return false;
+  let { line, index } = first.meta.position;
+  if (!window?.hasMoreBefore && index !== 0) return false;
+  for (const event of events) {
+    if (event.meta.position.line !== line || event.meta.position.index !== index) return false;
+    const next = threadEventCursor(event);
+    if (next === undefined) index += 1;
+    else {
+      line = next;
+      index = 0;
+    }
+  }
+  return true;
+}
+
+export function mergeTranscriptWindows(current: AgentTranscriptWindow, earlier: AgentTranscriptWindow): AgentTranscriptWindow {
+  const compacted = current.compacted === undefined && earlier.compacted === undefined
+    ? undefined
+    : current.compacted === true && earlier.compacted === true;
+  return {
+    ...(compacted === undefined ? {} : { compacted }),
+    endIndex: Math.max(current.endIndex, earlier.endIndex),
+    hasMoreBefore: earlier.hasMoreBefore,
+    startIndex: earlier.startIndex,
+    total: Math.max(current.total, earlier.total),
+  };
 }
 
 function hasEventIdentity(events: readonly SessionStreamEvent[], event: SessionStreamEvent): boolean {

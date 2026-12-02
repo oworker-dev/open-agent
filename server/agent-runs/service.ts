@@ -120,6 +120,7 @@ export async function startAgentRun(options: {
   readonly accessToken: string;
   readonly identity: AgentSessionOwner;
   readonly request: ParsedStartAgentRun;
+  readonly runtimeConfigRef?: string;
   readonly runtime?: AgentRunRuntime;
   readonly store: AgentRunStore;
   readonly submissionPolicy?: Partial<AgentRunSubmissionPolicy>;
@@ -136,7 +137,7 @@ export async function startAgentRun(options: {
     policy: options.request.policy ?? {},
     principalId: options.identity.principalId,
     profile: options.request.profile,
-    requestFingerprint: requestFingerprint(options.request),
+    requestFingerprint: requestFingerprint(options.request, options.runtimeConfigRef),
     tenantId: options.identity.tenantId,
   });
 

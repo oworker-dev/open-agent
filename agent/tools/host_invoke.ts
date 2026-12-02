@@ -1,4 +1,4 @@
-import { defineDynamic, defineTool } from "eve/tools";
+import { defineDynamic, defineTool, toolOutput } from "eve/tools";
 import { z } from "zod";
 
 import {
@@ -23,14 +23,19 @@ const tool = defineTool({
           : undefined,
     }),
   async execute(input, ctx) {
+    const { output, deliverables } = await invokeHostCapability(ctx, {
+      capability: input.capability,
+      input: input.input as Record<string, never>,
+      correlationId: ctx.callId,
+    }, ctx.abortSignal);
     return {
       capability: input.capability,
-      output: await invokeHostCapability(ctx, {
-        capability: input.capability,
-        input: input.input as Record<string, never>,
-        correlationId: ctx.callId,
-      }, ctx.abortSignal),
+      output,
+      ...(deliverables ? { deliverables } : {}),
     };
+  },
+  toModelOutput({ capability, output }) {
+    return toolOutput.json({ capability, output });
   },
 });
 

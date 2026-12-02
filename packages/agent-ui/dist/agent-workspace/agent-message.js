@@ -1,6 +1,6 @@
 "use client";
 import { jsx as _jsx, jsxs as _jsxs, Fragment as _Fragment } from "react/jsx-runtime";
-import { BracesIcon, CheckIcon, CheckCircleIcon, CircleAlertIcon, ChevronDownIcon, CircleStopIcon, CopyIcon, ExternalLinkIcon, FileIcon, ImageIcon, ImagesIcon, LoaderCircleIcon, NetworkIcon, SearchIcon, TerminalIcon, FileSearchIcon, MessageCircleQuestionIcon, MonitorIcon, ShieldCheckIcon, WifiIcon, XCircleIcon, } from "lucide-react";
+import { BracesIcon, CheckIcon, CheckCircleIcon, CircleAlertIcon, ChevronDownIcon, CircleStopIcon, CopyIcon, ExternalLinkIcon, FileIcon, ImageIcon, ImagesIcon, LoaderCircleIcon, NetworkIcon, SearchIcon, ShrinkIcon, TerminalIcon, FileSearchIcon, MessageCircleQuestionIcon, MonitorIcon, ShieldCheckIcon, WifiIcon, XCircleIcon, } from "lucide-react";
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { runs, signInEnding } from "eve/events";
 import { encodeMultiSelectAnswer, parseMultiSelectAnswer } from "@oworker/open-agent-contracts";
@@ -20,9 +20,11 @@ import { Alert, AlertDescription, AlertTitle } from "../ui/alert.js";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../ui/collapsible.js";
 import { Questionnaire, QuestionnaireChoice, QuestionnaireChoiceDescription, QuestionnaireChoices, QuestionnaireError, QuestionnaireItem, QuestionnaireSubmit, QuestionnaireTitle, } from "../ui/questionnaire.js";
 import { cn } from "../utils.js";
+import { messagesFor } from "./i18n.js";
 import { AgentToolRenderersContext } from "./tool-renderers.js";
+import { AgentHostPresentationContext } from "./host-presentation.js";
 import { AgentSubagentsContext } from "./subagent-context.js";
-import { deliverableExpired, publicationVersionLabel } from "./session-deliverables.js";
+import { deliverableExpired, hostDeliverablesForMessage, publicationVersionLabel } from "./session-deliverables.js";
 import { AttachmentImagePreview } from "./attachment-preview.js";
 import { eventsForMessagePresentation, isLocallyInterruptedMessage, eventTurnId, presentationSnapshot, failureForTurn, classifyAgentFailure, hasModelStepOutput, isInterruptedToolPart, presentAgentTurn, presentAgentStep, presentSubagentCall, reasoningContentForStep, reasoningTiming, withThinkingPlaceholder, } from "./turn-presentation.js";
 function Message({ children, from, ...props }) {
@@ -65,13 +67,15 @@ function useThrottledValue(value, delayMs) {
     return snapshot;
 }
 const EMPTY_CLOSED_INPUT_REQUEST_IDS = new Set();
+export const TurnDeliverablesContext = createContext(undefined);
 const DeliverableOpenContext = createContext(undefined);
 const InterruptedMessageContext = createContext(undefined);
-export function AgentMessage({ assetUrl, canRespond, closedInputRequestIds = EMPTY_CLOSED_INPUT_REQUEST_IDS, events: sourceEvents, fallbackStartedAt, isStreaming: sourceStreaming, locale, message, onOpenDeliverable, onOpenSubagent, onInputResponses, onCloseInputRequest = () => undefined, showCopyAction = true, toolRenderers, }) {
+export function AgentMessage({ assetUrl, canRespond, closedInputRequestIds = EMPTY_CLOSED_INPUT_REQUEST_IDS, contextCompactions, events: sourceEvents, fallbackStartedAt, isStreaming: sourceStreaming, locale, message, onOpenDeliverable, onOpenSubagent, onInputResponses, onCloseInputRequest = () => undefined, sessionId, showCopyAction = true, toolRenderers, }) {
     const inheritedToolRenderers = useContext(AgentToolRenderersContext);
     const interrupted = isLocallyInterruptedMessage(message);
     const events = eventsForMessagePresentation(message, sourceEvents);
     const isStreaming = sourceStreaming && !interrupted;
+    const showThinking = isStreaming && !contextCompactions?.some(({ status }) => status === "running");
     const stoppedAt = interrupted ? Date.parse(events.at(-1)?.meta.at ?? "") || fallbackStartedAt || 0 : undefined;
     const displayMessage = assetUrl
         ? {
@@ -99,7 +103,23 @@ export function AgentMessage({ assetUrl, canRespond, closedInputRequestIds = EMP
     const publishedDeliverables = task?.status === "completed"
         ? deliverablesForTurn(events, displayMessage.metadata?.turnId, new Set(displayMessage.parts.flatMap((part) => part.type === "tool" ? [part.callId] : [])))
         : [];
-    const directParts = !task && message.role === "assistant" && isStreaming && !failure &&
+    const turnId = displayMessage.metadata?.turnId;
+    const hostDeliverables = message.role === "assistant" && turnId
+        ? hostDeliverablesForMessage(displayMessage)
+        : [];
+    const turnDeliverables = [...publishedDeliverables, ...hostDeliverables];
+    const deliverablePresentation = useContext(TurnDeliverablesContext);
+    const DeliverableRenderer = deliverablePresentation?.renderer;
+    const openTurnDeliverable = (item) => {
+        const onOpen = item.kind === "host" ? deliverablePresentation?.onOpenHostDeliverable : undefined;
+        if (item.kind === "host" && onOpen)
+            onOpen(item);
+        else if (item.kind !== "host" && onOpenDeliverable)
+            onOpenDeliverable(item);
+        else
+            window.open(item.url, "_blank", "noopener,noreferrer");
+    };
+    const directParts = !task && message.role === "assistant" && showThinking && !failure &&
         !displayMessage.parts.some((part) => part.type === "reasoning")
         ? [
             {
@@ -112,10 +132,10 @@ export function AgentMessage({ assetUrl, canRespond, closedInputRequestIds = EMP
         ]
         : displayMessage.parts;
     const renderExecutionShell = showExecutionShell && (Boolean(task) || isStreaming || directParts.length > 0);
-    const processParts = isStreaming
+    const processParts = showThinking
         ? withThinkingPlaceholder({ ...displayMessage, parts: task?.processParts ?? directParts }, events)
         : task?.processParts ?? directParts;
-    return (_jsx(AgentToolRenderersContext.Provider, { value: toolRenderers ?? inheritedToolRenderers, children: _jsx(InterruptedMessageContext.Provider, { value: stoppedAt, children: _jsx(DeliverableOpenContext.Provider, { value: onOpenDeliverable, children: _jsxs(Message, { "data-optimistic": message.metadata?.optimistic ? "true" : undefined, from: message.role, children: [_jsxs(MessageContent, { className: message.role === "assistant" ? "w-full" : undefined, children: [renderExecutionShell ? (_jsxs(_Fragment, { children: [_jsx(ExecutionGroup, { collapseWhenSettled: Boolean(task && task.status === "completed" && (task.finalPart?.text.trim() || hasLaterFinalDelivery(events, message.metadata?.turnId))), fallbackStartedAt: fallbackStartedAt, locale: locale, hasExecutionGroup: Boolean(task?.showExecutionGroup), task: executionTask, children: _jsxs("div", { children: [_jsx(ProcessParts, { assetUrl: assetUrl, canRespond: canRespond, closedInputRequestIds: closedInputRequestIds, events: events, inActiveExecution: executionTask.status === "running" || executionTask.status === "waiting", locale: locale, onInputResponses: onInputResponses, onCloseInputRequest: onCloseInputRequest, onOpenSubagent: onOpenSubagent, parts: processParts, turnId: message.metadata?.turnId }), task?.proxiedInputParts.map((part) => (_jsxs("div", { className: "space-y-2", children: [_jsx("p", { className: "text-xs font-medium text-amber-700 dark:text-amber-300", children: localize(locale, "A delegated task needs your approval", "子代理任务需要你的批准") }), _jsx(AgentMessagePart, { assetUrl: assetUrl, canRespond: canRespond, closedInputRequestIds: closedInputRequestIds, events: events, inActiveExecution: true, locale: locale, onInputResponses: onInputResponses, onCloseInputRequest: onCloseInputRequest, onOpenSubagent: onOpenSubagent, part: part, turnId: message.metadata?.turnId })] }, `proxied-input:${part.callId}`)))] }) }), task?.finalPart ? (_jsx("div", { className: task.showExecutionGroup ? "pt-2" : undefined, children: _jsx(AgentMessagePart, { assetUrl: assetUrl, canRespond: canRespond, events: events, inActiveExecution: false, locale: locale, onInputResponses: onInputResponses, onCloseInputRequest: onCloseInputRequest, onOpenSubagent: onOpenSubagent, part: task.finalPart, turnId: message.metadata?.turnId }) })) : null, task && publishedDeliverables.length > 0 ? (_jsx("div", { className: "space-y-2 pt-3", "data-turn-deliverables": true, children: publishedDeliverables.map((deliverable) => _jsx(PublishedDeliverableCard, { deliverable: deliverable, locale: locale }, `${deliverable.kind}:${deliverable.id}`)) })) : null] })) : directParts.map((part, index) => (_jsx(AgentMessagePart, { assetUrl: assetUrl, canRespond: canRespond, events: events, inActiveExecution: false, locale: locale, onInputResponses: onInputResponses, onCloseInputRequest: onCloseInputRequest, onOpenSubagent: onOpenSubagent, part: part, turnId: message.metadata?.turnId }, partKey(part, index)))), failure && !hasFailureStepAnchor ? _jsx(TurnFailure, { events: events, failure: failure, locale: locale, turnId: message.metadata?.turnId }) : null] }), showCopyAction && message.role === "assistant" && responseText && !isStreaming ? (_jsx(CopyResponseAction, { locale: locale, text: responseText })) : null] }) }) }) }));
+    return (_jsx(AgentToolRenderersContext.Provider, { value: toolRenderers ?? inheritedToolRenderers, children: _jsx(InterruptedMessageContext.Provider, { value: stoppedAt, children: _jsx(DeliverableOpenContext.Provider, { value: onOpenDeliverable, children: _jsxs(Message, { "data-optimistic": message.metadata?.optimistic ? "true" : undefined, from: message.role, children: [_jsxs(MessageContent, { className: message.role === "assistant" ? "w-full" : undefined, children: [renderExecutionShell ? (_jsx(ExecutionGroup, { collapseWhenSettled: Boolean(task && task.status === "completed" && (task.finalPart?.text.trim() || hasLaterFinalDelivery(events, message.metadata?.turnId))), fallbackStartedAt: fallbackStartedAt, locale: locale, hasExecutionGroup: Boolean(task?.showExecutionGroup), task: executionTask, children: _jsxs("div", { children: [_jsx(ProcessParts, { assetUrl: assetUrl, canRespond: canRespond, closedInputRequestIds: closedInputRequestIds, events: events, inActiveExecution: executionTask.status === "running" || executionTask.status === "waiting", locale: locale, onInputResponses: onInputResponses, onCloseInputRequest: onCloseInputRequest, onOpenSubagent: onOpenSubagent, parts: processParts, turnId: message.metadata?.turnId }), task?.proxiedInputParts.map((part) => (_jsxs("div", { className: "space-y-2", children: [_jsx("p", { className: "text-xs font-medium text-amber-700 dark:text-amber-300", children: localize(locale, "A delegated task needs your approval", "子代理任务需要你的批准") }), _jsx(AgentMessagePart, { assetUrl: assetUrl, canRespond: canRespond, closedInputRequestIds: closedInputRequestIds, events: events, inActiveExecution: true, locale: locale, onInputResponses: onInputResponses, onCloseInputRequest: onCloseInputRequest, onOpenSubagent: onOpenSubagent, part: part, turnId: message.metadata?.turnId })] }, `proxied-input:${part.callId}`)))] }) })) : null, _jsx(ContextCompactionNotices, { messages: messagesFor(locale), notices: contextCompactions }), renderExecutionShell ? (task?.finalPart ? (_jsx("div", { className: task.showExecutionGroup ? "pt-2" : undefined, children: _jsx(AgentMessagePart, { assetUrl: assetUrl, canRespond: canRespond, events: events, inActiveExecution: false, locale: locale, onInputResponses: onInputResponses, onCloseInputRequest: onCloseInputRequest, onOpenSubagent: onOpenSubagent, part: task.finalPart, turnId: message.metadata?.turnId }) })) : null) : directParts.map((part, index) => (_jsx(AgentMessagePart, { assetUrl: assetUrl, canRespond: canRespond, events: events, inActiveExecution: false, locale: locale, onInputResponses: onInputResponses, onCloseInputRequest: onCloseInputRequest, onOpenSubagent: onOpenSubagent, part: part, turnId: message.metadata?.turnId }, partKey(part, index)))), turnDeliverables.length > 0 ? (_jsx("div", { className: "space-y-2 pt-3", "data-turn-deliverables": true, children: DeliverableRenderer && sessionId && turnId ? (_jsx(DeliverableRenderer, { sessionId: sessionId, turnId: turnId, deliverables: turnDeliverables, onOpenDeliverable: openTurnDeliverable })) : turnDeliverables.map((deliverable) => deliverable.kind === "host" ? (_jsx(ArtifactCard, { "aria-label": `${localize(locale, "Open", "打开")} ${deliverable.title}`, meta: [publicationVersionLabel(deliverable.version), deliverable.mediaType].filter(Boolean).join(" · "), onClick: () => openTurnDeliverable(deliverable), title: deliverable.title }, JSON.stringify(["host", deliverable.id, deliverable.version]))) : _jsx(PublishedDeliverableCard, { deliverable: deliverable, locale: locale }, `${deliverable.kind}:${deliverable.id}`)) })) : null, failure && !hasFailureStepAnchor ? _jsx(TurnFailure, { events: events, failure: failure, locale: locale, turnId: message.metadata?.turnId }) : null] }), showCopyAction && message.role === "assistant" && responseText && !isStreaming ? (_jsx(CopyResponseAction, { locale: locale, text: responseText })) : null] }) }) }) }));
 }
 function AgentMessagePart({ assetUrl, canRespond, closedInputRequestIds = EMPTY_CLOSED_INPUT_REQUEST_IDS, events, inActiveExecution, locale, onOpenSubagent, onInputResponses, onCloseInputRequest = () => undefined, part, turnId, }) {
     switch (part.type) {
@@ -215,7 +235,7 @@ function ToolPart(props) {
     const Renderer = renderers && Object.hasOwn(renderers, props.part.name)
         ? renderers[props.part.name] : undefined;
     const defaultContent = _jsx(DefaultToolPart, { ...props });
-    if (!Renderer)
+    if (!Renderer || deferredToolOutputEventId(props.part) !== undefined)
         return defaultContent;
     return _jsx(Renderer, { assetUrl: props.assetUrl, canRespond: props.canRespond, defaultContent: defaultContent, events: props.events, inputRequestClosed: Boolean(props.part.interaction && props.closedInputRequestIds?.has(props.part.interaction.interactionId)), locale: props.locale, onCloseInputRequest: props.onCloseInputRequest ?? (() => undefined), onInputResponses: props.onInputResponses, onOpenDeliverable: onOpenDeliverable, onOpenSubagent: props.onOpenSubagent, part: props.part });
 }
@@ -230,9 +250,38 @@ function DefaultToolPart({ assetUrl, canRespond, closedInputRequestIds = EMPTY_C
     const Icon = toolIcon(part);
     const interrupted = isInterruptedToolPart(part);
     const statusLabel = isFileMutationTool(part) ? undefined : toolStatusLabel(locale, part);
-    return (_jsxs(ToolFallbackRoot, { className: "my-0", defaultOpen: defaultOpen, children: [_jsxs(CollapsibleTrigger, { className: "group/trigger flex w-fit max-w-full origin-left items-center gap-2 py-1.5 text-left text-sm text-muted-foreground transition-[color,scale] hover:text-foreground active:scale-[0.98]", children: [running ? (_jsx(LoaderCircleIcon, { className: "size-4 shrink-0 animate-spin [animation-duration:0.65s]" })) : interrupted ? (_jsx(CircleStopIcon, { className: "size-4 shrink-0 text-muted-foreground" })) : part.state === "failed" || part.state === "rejected" ? (_jsx(XCircleIcon, { className: "size-4 shrink-0 text-destructive" })) : (_jsx(Icon, { className: "size-4 shrink-0" })), isFileMutationTool(part) ? (_jsx(FileMutationToolTitle, { events: events, locale: locale, part: part })) : (_jsx("span", { className: "truncate", children: toolTitle(locale, part, events, subagents) })), statusLabel ? (_jsx("span", { className: cn("shrink-0 text-xs", part.state === "failed" && "text-destructive"), children: statusLabel })) : null, _jsx(ChevronDownIcon, { className: "size-3.5 shrink-0 -rotate-90 transition-transform group-data-[state=open]/trigger:rotate-0" })] }), _jsxs(ToolFallbackContent, { children: [_jsx(KnownToolContent, { assetUrl: assetUrl, events: events, locale: locale, onOpenSubagent: onOpenSubagent, part: part }), part.error?.message ? (_jsx("p", { className: cn("whitespace-pre-wrap text-xs", interrupted ? "text-muted-foreground" : "text-destructive"), children: interrupted
+    return (_jsxs(ToolFallbackRoot, { className: "my-0", defaultOpen: defaultOpen, children: [_jsxs(CollapsibleTrigger, { className: "group/trigger flex w-fit max-w-full origin-left items-center gap-2 py-1.5 text-left text-sm text-muted-foreground transition-[color,scale] hover:text-foreground active:scale-[0.98]", children: [running ? (_jsx(LoaderCircleIcon, { className: "size-4 shrink-0 animate-spin [animation-duration:0.65s]" })) : interrupted ? (_jsx(CircleStopIcon, { className: "size-4 shrink-0 text-muted-foreground" })) : part.state === "failed" || part.state === "rejected" ? (_jsx(XCircleIcon, { className: "size-4 shrink-0 text-destructive" })) : (_jsx(Icon, { className: "size-4 shrink-0" })), isFileMutationTool(part) ? (_jsx(FileMutationToolTitle, { events: events, locale: locale, part: part })) : (_jsx("span", { className: "truncate", children: toolTitle(locale, part, events, subagents) })), statusLabel ? (_jsx("span", { className: cn("shrink-0 text-xs", part.state === "failed" && "text-destructive"), children: statusLabel })) : null, _jsx(ChevronDownIcon, { className: "size-3.5 shrink-0 -rotate-90 transition-transform group-data-[state=open]/trigger:rotate-0" })] }), _jsxs(ToolFallbackContent, { children: [_jsx(HistoryToolContent, { assetUrl: assetUrl, events: events, locale: locale, onOpenSubagent: onOpenSubagent, part: part }), part.error?.message ? (_jsx("p", { className: cn("whitespace-pre-wrap text-xs", interrupted ? "text-muted-foreground" : "text-destructive"), children: interrupted
                             ? localize(locale, "Tool call stopped before completion.", "工具调用在完成前已中断。")
                             : part.error?.message })) : null] })] }));
+}
+function deferredToolOutputEventId(part) {
+    const reference = "output" in part ? asRecord(part.output) : undefined;
+    const eventId = reference?.__openAgentDeferredToolOutput;
+    return typeof eventId === "string" && reference?.callId === part.callId ? eventId : undefined;
+}
+function HistoryToolContent(props) {
+    const { loadToolOutput } = useContext(AgentHostPresentationContext);
+    const eventId = deferredToolOutputEventId(props.part);
+    const callId = props.part.callId;
+    const [attempt, setAttempt] = useState(0);
+    const [result, setResult] = useState();
+    useEffect(() => {
+        if (!loadToolOutput || eventId === undefined)
+            return;
+        const controller = new AbortController();
+        setResult(undefined);
+        void loadToolOutput(eventId, callId, controller.signal).then((detail) => { if (!controller.signal.aborted)
+            setResult(detail); }, () => { if (!controller.signal.aborted)
+            setResult({ failed: true }); });
+        return () => controller.abort();
+    }, [attempt, callId, eventId, loadToolOutput]);
+    if (eventId === undefined)
+        return _jsx(KnownToolContent, { ...props });
+    if (!loadToolOutput || result && "failed" in result)
+        return (_jsxs("div", { role: "alert", className: "flex flex-wrap items-center gap-2 text-muted-foreground", children: [localize(props.locale, "Could not load the tool result.", "无法加载工具结果。"), loadToolOutput ? _jsx(Button, { type: "button", size: "sm", variant: "outline", onClick: () => setAttempt(attempt + 1), children: localize(props.locale, "Retry", "重试") }) : null] }));
+    if (!result)
+        return _jsx("p", { role: "status", className: "text-muted-foreground", children: localize(props.locale, "Loading result…", "正在加载结果…") });
+    return _jsx(KnownToolContent, { ...props, part: { ...props.part, output: result.output } });
 }
 function KnownToolContent({ assetUrl, events, locale, onOpenSubagent, part, }) {
     const normalized = normalizeToolName(part.name);
@@ -741,7 +790,7 @@ function publishedDeliverable(value, kind, url) {
     };
 }
 function deliverablesForTurn(events, turnId, callIds) {
-    if (!turnId)
+    if (!turnId || !callIds.size)
         return [];
     const deliverables = new Map();
     for (const event of events) {
@@ -1168,7 +1217,8 @@ function QuestionnaireResponseForm({ acceptsFreeform, canRespond, locale, multip
                                 }, value: option.id, children: [_jsx("span", { className: cn("min-w-0 break-words font-medium", option.style === "danger" && "text-destructive"), children: option.label }), option.description ? _jsx(QuestionnaireChoiceDescription, { children: option.description }) : null] }, option.id))), acceptsFreeform ? (_jsxs(_Fragment, { children: [_jsx(QuestionnaireChoice, { checked: (multipleSelection || selectedOptionIds.length === 0) && hasFreeformAnswer, className: "hidden", multipleSelection: multipleSelection, value: FREEFORM_OPTION_ID, children: localize(locale, "Freeform answer", "补充回答") }), _jsx("textarea", { "aria-label": options.length > 0 ? localize(locale, "Additional information", "补充信息") : localize(locale, "Answer", "回答"), className: "min-h-20 w-full resize-y rounded-lg border border-border/70 bg-transparent px-3 py-2 text-sm leading-5 outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 disabled:cursor-not-allowed disabled:opacity-50", disabled: !canRespond, onChange: (event) => setFreeformText(event.currentTarget.value), placeholder: options.length > 0 ? localize(locale, "Add context (optional)", "补充信息（可选）") : localize(locale, "Type your answer", "输入你的回答"), value: freeformText })] })) : null] }), _jsx(QuestionnaireError, { children: localize(locale, "Choose an option or add information to continue.", "请选择一个选项或补充信息后继续。") })] }), _jsx("div", { className: "flex justify-end pt-1", children: _jsx(QuestionnaireSubmit, { disabled: !canRespond, children: localize(locale, "Confirm", "确认") }) })] }));
 }
 function TurnFailure({ events, failure, locale, turnId }) {
-    const latestRetryEvent = events.findLast((event) => event.type === "model.retried" && eventTurnId(event) === turnId);
+    const latestRetryEvent = classifyAgentFailure(failure) === "input-budget" ? undefined
+        : events.findLast((event) => event.type === "model.retried" && eventTurnId(event) === turnId);
     if (latestRetryEvent?.type === "model.retried") {
         const data = latestRetryEvent.data;
         return (_jsx(RetryStatus, { locale: locale, retry: {
@@ -1181,6 +1231,7 @@ function TurnFailure({ events, failure, locale, turnId }) {
 }
 function failureTitle(locale, failure) {
     switch (classifyAgentFailure(failure)) {
+        case "input-budget": return localize(locale, "Input budget reached", "已达累计输入上限");
         case "network": return localize(locale, "Network error", "网络错误");
         case "timeout": return localize(locale, "Request timed out", "请求超时");
         case "provider": return localize(locale, "Model request failed", "模型请求失败");
@@ -1191,6 +1242,7 @@ function failureSummary(locale, failure) {
     const statusCode = failure.statusCode;
     const status = statusCode === undefined ? "" : ` (HTTP ${statusCode})`;
     switch (classifyAgentFailure(failure)) {
+        case "input-budget": return localize(locale, "This turn stopped after reaching the host's cumulative model input limit.", "模型累计输入用量已达到宿主设置的上限，本轮执行已停止。");
         case "network": return localize(locale, `The connection failed${status}.`, `连接失败${status}。`);
         case "timeout": return localize(locale, `The request timed out${status}.`, `请求超时${status}。`);
         case "provider": return localize(locale, `The model request could not be completed${status}.`, `模型请求未完成${status}。`);
@@ -1199,6 +1251,9 @@ function failureSummary(locale, failure) {
 }
 function retryTitle(locale, failure) {
     return localize(locale, "Retrying", "正在重试");
+}
+export function ContextCompactionNotices({ messages, notices }) {
+    return notices?.map(({ id, status }) => (_jsxs("div", { className: "flex min-h-6 items-center gap-2 text-xs text-muted-foreground", "data-agent-context-compaction": status, role: "status", children: [status === "running" ? (_jsx(LoaderCircleIcon, { "aria-hidden": "true", className: "size-3.5 shrink-0 motion-safe:animate-spin" })) : (_jsx(ShrinkIcon, { "aria-hidden": "true", className: "size-3.5 shrink-0" })), messages.contextCompaction[status]] }, id)));
 }
 function localize(locale, english, chinese) {
     return locale === "zh-CN" ? chinese : english;

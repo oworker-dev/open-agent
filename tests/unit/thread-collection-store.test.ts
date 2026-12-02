@@ -496,14 +496,13 @@ test("legacy thread hydration returns a bounded tail instead of aggregating full
         rows: [{
           thread: {
             id: "thread-1",
-            events: [{ type: "session.waiting", data: {}, meta: { at: new Date(0).toISOString(), position: { line: 0, index: 0 } } }],
             status: "ready",
           },
+          history_events: [[244, { type: "session.waiting", data: {}, meta: { at: new Date(0).toISOString(), position: { line: 0, index: 0 } } }]],
           revision: "9",
           total: "500",
           start_index: "244",
           end_index: "500",
-          has_more_before: true,
         }],
       } as unknown as QueryResult;
     },
@@ -526,12 +525,12 @@ test("loads a bounded ordered transcript window without aggregating the full eve
       if (sql.includes("with target as")) {
         return {
           rows: [{
-            thread: { id: "thread-1", events: [{ type: "event-2" }, { type: "event-3" }] },
+            thread: { id: "thread-1" },
+            history_events: [[8, { type: "event-2" }], [9, { type: "event-3" }]],
             revision: "7",
             total: "10",
             start_index: "8",
             end_index: "10",
-            has_more_before: true,
           }],
         } as unknown as QueryResult;
       }

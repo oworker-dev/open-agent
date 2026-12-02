@@ -82,7 +82,7 @@ test("approval survives mailbox serialization and signs the same Host identity a
   assert.equal(stored.callerAuth.subject, "user-1", "browser-supplied auth must be ignored");
   assert.equal(stored.callerAuth.attributes.privateCredential, undefined);
   assert.equal((await response.text()).includes("callerAuth"), false);
-  let resumed: ReturnType<typeof mailboxSessionAuth> | undefined;
+  let resumed: Awaited<ReturnType<typeof mailboxSessionAuth>> | undefined;
   const runtime = createEveAgentMailboxRuntime({
     AGENT_MAILBOX_DISPATCH_SECRET: secret, AGENT_RUNTIME_URL: "https://runtime.test",
   }, async (url, init) => {
@@ -93,7 +93,7 @@ test("approval survives mailbox serialization and signs the same Host identity a
     const callerAuth = parseMailboxSessionAuth(delivered.callerAuth, delivered);
     assert.ok(callerAuth);
     assert.deepEqual(delivered.inputResponses, [{ interactionId: "approval-1", optionId: "approve" }]);
-    resumed = mailboxSessionAuth({ ...delivered, callerAuth });
+    resumed = await mailboxSessionAuth({ ...delivered, callerAuth });
     return Response.json({ sessionId: "session-1" }, { status: 202 });
   });
   await runtime.deliver({ clientMessageId: "response-1", itemId: "mail-1", owner: verifiedOwner, payload: stored, sessionId: "session-1" });
@@ -192,7 +192,7 @@ test("standalone mailbox steering retains the direct caller through persistence 
     const delivered = JSON.parse(body);
     const callerAuth = parseMailboxSessionAuth(delivered.callerAuth, delivered);
     assert.ok(callerAuth);
-    const resumed = mailboxSessionAuth({ ...delivered, callerAuth });
+    const resumed = await mailboxSessionAuth({ ...delivered, callerAuth });
     const identity = { callerCallId: undefined, principal: principalOf(initial) };
     const consume = (auth: typeof resumed) => {
       const queue = new SessionInputQueue([]);
@@ -211,8 +211,8 @@ test("standalone mailbox steering retains the direct caller through persistence 
   await runtime.deliver({ clientMessageId: "standalone-steer", itemId: "mail-1", owner: standaloneOwner, payload: stored, sessionId: "session-1" });
 });
 
-test("legacy standalone mailbox messages retain their owner without inheriting Host grants", () => {
-  const resumed = mailboxSessionAuth({ principalId: "anonymous:1", principalType: "user", tenantId: "standalone", itemId: "mail-1" });
+test("legacy standalone mailbox messages retain their owner without inheriting Host grants", async () => {
+  const resumed = await mailboxSessionAuth({ principalId: "anonymous:1", principalType: "user", tenantId: "standalone", itemId: "mail-1" });
   assert.equal(resumed.subject, undefined);
   assert.equal(resumed.attributes.agentHostScope, undefined);
   assert.equal(resumed.attributes.hostId, undefined);

@@ -1,4 +1,6 @@
 import { AssetStoreError } from "../data/asset-store.ts";
+import { randomUUID } from "node:crypto";
+import { infrastructureErrorDetails } from "../../lib/infrastructure-error.ts";
 
 export function problem(status: number, code: string, error: string): Response {
   return Response.json({ code, error, ok: false }, { headers: { "cache-control": "no-store" }, status });
@@ -6,7 +8,12 @@ export function problem(status: number, code: string, error: string): Response {
 
 export function storeProblem(error: unknown): Response {
   if (error instanceof AssetStoreError) return problem(error.status, `asset_${error.code}`, error.message);
-  return problem(500, "asset_store_failed", "The asset operation could not be completed.");
+  const errorId = randomUUID();
+  console.error(JSON.stringify({ event: "asset_store_failed", errorId, error: infrastructureErrorDetails(error) }));
+  return Response.json({ code: "asset_store_failed", error: "The asset operation could not be completed.", errorId, ok: false }, {
+    headers: { "cache-control": "no-store", "x-error-id": errorId },
+    status: 500,
+  });
 }
 
 /** Read one bounded upload control body without trusting Content-Length. */

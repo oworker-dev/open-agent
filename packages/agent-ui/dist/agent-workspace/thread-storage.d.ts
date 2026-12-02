@@ -13,10 +13,15 @@ export type AgentThreadStorage = {
     loadThreadWindow?(storageKey: string, threadId: string, options?: {
         readonly before?: number;
         readonly limit?: number;
+        readonly inlineToolOutputs?: readonly string[];
+        readonly signal?: AbortSignal;
     }): Promise<{
         readonly thread: AgentThread;
         readonly window: AgentTranscriptWindow;
     } | undefined>;
+    loadToolOutput?(storageKey: string, threadId: string, eventId: string, callId: string, signal?: AbortSignal): Promise<{
+        readonly output: unknown;
+    }>;
     repairThread?(storageKey: string, threadId: string): AgentThread | undefined | Promise<AgentThread | undefined>;
     save(storageKey: string, collection: AgentThreadCollection): void | Promise<void>;
 };
@@ -38,6 +43,8 @@ export declare function mergeThreadEventSnapshots(left: readonly SessionStreamEv
 export declare function eventIdentity(event: SessionStreamEvent): string;
 export declare function isThreadEvent(value: unknown): value is SessionStreamEvent;
 export declare function threadEventCursor(event: SessionStreamEvent): number | undefined;
+export declare function hasThreadEventCheckpoint(thread: AgentThread): boolean;
+export declare function mergeTranscriptWindows(current: AgentTranscriptWindow, earlier: AgentTranscriptWindow): AgentTranscriptWindow;
 export declare function compactThreadEvents(events: readonly SessionStreamEvent[]): readonly SessionStreamEvent[];
 export declare function reconcilePendingTurnWithEvents(pendingTurn: AgentPendingTurn | undefined, events: readonly SessionStreamEvent[]): AgentPendingTurn | undefined;
 export declare function receivedClientMessageId(event: Extract<SessionStreamEvent, {

@@ -7,13 +7,8 @@ import type { AgentComposerDraftRestore, AgentModelOption, AgentPromptMenuItem, 
 import type { AgentLocale, AgentMessages } from "./i18n.js";
 import type { AgentUsageSummary } from "./usage.js";
 export type AgentCancellationState = "idle" | "requested" | "cancelling";
-export type AgentApprovalTakeover = {
-    readonly input?: unknown;
-    readonly requestId: string;
-    readonly prompt: string;
-    readonly toolName: string;
-};
-export declare function AssistantThreadSurface({ assetUrl, approvalTakeover, cancellationState, closedInputRequestIds, commands, composerTop, composerHidden, draftStorageKey, draftRestore, events, eveMessages, fallbackStartedAt, historyHasMore, historyLoading, historyStartIndex, inputDisabled, isBusy, isRestoring, scrollToBottomOnInitialize, scrollToBottomOnThreadSwitch, sessionTerminal, sessionSettled, messageEditingAllowed, onCancel, locale, mentions, messages, models, onInputResponses, onCloseInputRequest, onDraftRestoreConsumed, onOpenDeliverable, onOpenSubagent, onLoadEarlier, onPreferencesChange, onRetryRuntimeError, preferences, reasoningLevels, runtimeError, runtimeFailure, runtimeRetry, usage, }: {
+export type AgentApprovalTakeover = import("./contracts.js").AgentApprovalRequest;
+export declare function AssistantThreadSurface({ assetUrl, approvalTakeover, cancellationState, closedInputRequestIds, commands, composerTop, composerHidden, draftStorageKey, draftRestore, events, eveMessages, fallbackStartedAt, historyHasMore, historyLoadError, historyLoading, historyNeedsMessages, historyStartIndex, inputDisabled, isBusy, isRestoring, scrollToBottomOnInitialize, scrollToBottomOnThreadSwitch, sessionId, sessionTerminal, sessionSettled, messageEditingAllowed, onCancel, locale, mentions, messages, models, onInputResponses, onCloseInputRequest, onDraftRestoreConsumed, onOpenDeliverable, onOpenSubagent, onLoadEarlier, onPreferencesChange, onRetryRuntimeError, preferences, reasoningLevels, runtimeError, runtimeFailure, runtimeRetry, usage, welcome, }: {
     readonly assetUrl?: (assetId: string) => string;
     readonly approvalTakeover?: AgentApprovalTakeover;
     readonly cancellationState: AgentCancellationState;
@@ -27,7 +22,9 @@ export declare function AssistantThreadSurface({ assetUrl, approvalTakeover, can
     readonly eveMessages: readonly EveMessage[];
     readonly fallbackStartedAt?: number;
     readonly historyHasMore?: boolean;
+    readonly historyLoadError?: string;
     readonly historyLoading?: boolean;
+    readonly historyNeedsMessages?: boolean;
     readonly historyStartIndex?: number;
     readonly inputDisabled?: boolean;
     readonly isBusy: boolean;
@@ -35,6 +32,7 @@ export declare function AssistantThreadSurface({ assetUrl, approvalTakeover, can
     readonly scrollToBottomOnInitialize?: boolean;
     readonly scrollToBottomOnThreadSwitch?: boolean;
     readonly sessionTerminal?: boolean;
+    readonly sessionId?: string;
     readonly sessionSettled?: boolean;
     readonly messageEditingAllowed: boolean;
     readonly onCancel?: () => void;
@@ -47,7 +45,7 @@ export declare function AssistantThreadSurface({ assetUrl, approvalTakeover, can
     readonly onDraftRestoreConsumed: (id: string) => void;
     readonly onOpenDeliverable?: (deliverable: AgentSessionDeliverable) => void;
     readonly onOpenSubagent?: (sessionId: string) => void;
-    readonly onLoadEarlier?: () => void | Promise<void>;
+    readonly onLoadEarlier?: (beforeInsert: () => void) => void | Promise<void>;
     readonly onPreferencesChange: (preferences: AgentThreadPreferences) => void;
     readonly onRetryRuntimeError?: () => void;
     readonly preferences: AgentThreadPreferences;
@@ -61,14 +59,17 @@ export declare function AssistantThreadSurface({ assetUrl, approvalTakeover, can
         readonly maximum: number;
     };
     readonly usage: AgentUsageSummary;
+    readonly welcome?: import("./contracts.js").AgentWorkspaceWelcome;
 }): import("react/jsx-runtime").JSX.Element;
-export declare function AssistantComposer({ approvalTakeover, cancellationState, commands, composerTop, draftStorageKey, draftRestore, inputDisabled, isBusy, sessionSettled, locale, mentions, messages, models, onPreferencesChange, onInputResponses, onCancel, onDraftRestoreConsumed, preferences, reasoningLevels, usage, }: {
+export declare function AssistantComposer({ assetUrl, approvalTakeover, cancellationState, commands, composerTop, draftStorageKey, draftRestore, historyHasMore, inputDisabled, isBusy, sessionSettled, locale, mentions, messages, models, onPreferencesChange, onInputResponses, onCancel, onDraftRestoreConsumed, preferences, reasoningLevels, usage, }: {
+    readonly assetUrl?: (assetId: string) => string;
     readonly approvalTakeover?: AgentApprovalTakeover;
     readonly cancellationState: AgentCancellationState;
     readonly commands: readonly AgentPromptMenuItem[];
     readonly composerTop?: ReactNode;
     readonly draftStorageKey: string;
     readonly draftRestore?: AgentComposerDraftRestore;
+    readonly historyHasMore?: boolean;
     readonly inputDisabled?: boolean;
     readonly isBusy?: boolean;
     readonly sessionSettled?: boolean;
@@ -83,5 +84,12 @@ export declare function AssistantComposer({ approvalTakeover, cancellationState,
     readonly preferences: AgentThreadPreferences;
     readonly reasoningLevels: readonly string[];
     readonly usage: AgentUsageSummary;
+}): import("react/jsx-runtime").JSX.Element;
+export declare function ApprovalComposerTakeover({ cancellationState, locale, onCancel, onRespond, request, }: {
+    readonly cancellationState: AgentCancellationState;
+    readonly locale: AgentLocale;
+    readonly onCancel?: () => void;
+    readonly onRespond: (responses: readonly AgentInputResponse[]) => void | Promise<void>;
+    readonly request: AgentApprovalTakeover;
 }): import("react/jsx-runtime").JSX.Element;
 //# sourceMappingURL=assistant-thread-surface.d.ts.map

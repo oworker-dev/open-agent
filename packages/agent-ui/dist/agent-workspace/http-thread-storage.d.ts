@@ -16,5 +16,8 @@ export declare class AgentThreadStorageHttpError extends Error {
     readonly status: number;
     constructor(status: number, message: string);
 }
+export declare class AgentThreadStorageTimeoutError extends Error {
+    constructor();
+}
 export declare function createHttpAgentThreadStorage(options: HttpAgentThreadStorageOptions): AgentThreadStorage;
 //# sourceMappingURL=http-thread-storage.d.ts.map

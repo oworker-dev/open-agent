@@ -1,6 +1,6 @@
 "use client";
 
-import { type RefObject, useLayoutEffect, useRef, useState } from "react";
+import { type RefObject, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { useAuiEvent } from "@assistant-ui/react";
 
 /** One scroll owner for chat following and a single task anchor per submission. */
@@ -34,6 +34,10 @@ export function useTaskScrollAnchor({
   const following = useRef(scrollOnInitialize);
   const initialized = useRef(false);
   const isAnchored = !!userKey && anchoredKey === userKey;
+  const pauseBottomFollow = useCallback(() => {
+    segment.current.eligible = false;
+    following.current = false;
+  }, []);
 
   const resumeBottomFollow = () => {
     segment.current.eligible = false;
@@ -55,35 +59,34 @@ export function useTaskScrollAnchor({
     if (!viewport) return;
     // Only gestures opt out. Content growth, pagination restoration and our
     // own smooth scroll also emit scroll events and must not count as gestures.
-    const optOut = () => { segment.current.eligible = false; following.current = false; };
     let lastTop = viewport.scrollTop;
     let lastHeight = viewport.scrollHeight;
     const onScroll = () => {
       if (viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 1 && !segment.current.anchored) following.current = true;
-      else if (viewport.scrollTop < lastTop && viewport.scrollHeight === lastHeight) optOut();
+      else if (viewport.scrollTop < lastTop && viewport.scrollHeight === lastHeight) pauseBottomFollow();
       lastTop = viewport.scrollTop;
       lastHeight = viewport.scrollHeight;
     };
     const pointerDown = (event: PointerEvent) => {
-      if (event.target === viewport) optOut(); // scrollbar / viewport background
+      if (event.target === viewport) pauseBottomFollow(); // scrollbar / viewport background
     };
     const keyDown = (event: KeyboardEvent) => {
       if (event.target instanceof HTMLElement && event.target.closest('input, textarea, [contenteditable="true"]')) return;
-      if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) optOut();
+      if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) pauseBottomFollow();
     };
-    viewport.addEventListener("wheel", optOut, { passive: true });
-    viewport.addEventListener("touchmove", optOut, { passive: true });
+    viewport.addEventListener("wheel", pauseBottomFollow, { passive: true });
+    viewport.addEventListener("touchmove", pauseBottomFollow, { passive: true });
     viewport.addEventListener("pointerdown", pointerDown);
     viewport.addEventListener("keydown", keyDown);
     viewport.addEventListener("scroll", onScroll);
     return () => {
-      viewport.removeEventListener("wheel", optOut);
-      viewport.removeEventListener("touchmove", optOut);
+      viewport.removeEventListener("wheel", pauseBottomFollow);
+      viewport.removeEventListener("touchmove", pauseBottomFollow);
       viewport.removeEventListener("pointerdown", pointerDown);
       viewport.removeEventListener("keydown", keyDown);
       viewport.removeEventListener("scroll", onScroll);
     };
-  }, [viewportRef]);
+  }, [pauseBottomFollow, viewportRef]);
 
   useLayoutEffect(() => {
     const viewport = viewportRef.current;
@@ -171,5 +174,5 @@ export function useTaskScrollAnchor({
     };
   }, [isAnchored, userId, viewportRef]);
 
-  return { contentRef, reserveRef, resumeBottomFollow };
+  return { contentRef, reserveRef, pauseBottomFollow, resumeBottomFollow };
 }

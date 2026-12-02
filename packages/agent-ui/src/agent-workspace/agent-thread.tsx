@@ -23,13 +23,14 @@ import {
   interruptedTurnContextFromEvents,
   interruptedTurnContextsFromEvents,
 } from "./retained-context.js";
-import { appendThreadEvent, appendThreadEventIndexed, dedupeThreadEvents, editOperationId, eventIdentity, inputResponseSubmissionFailure, inputResponseSubmissionProjectsAnswer, latestEditableTurnId, mergeThreadEventSnapshots, reconcilePendingTurnWithEvents, settleInputResponseSubmissions, threadEventCursor, titleFromPrompt } from "./thread-storage.js";
+import { appendThreadEvent, appendThreadEventIndexed, dedupeThreadEvents, editOperationId, eventIdentity, hasThreadEventCheckpoint, inputResponseSubmissionFailure, inputResponseSubmissionProjectsAnswer, latestEditableTurnId, mergeThreadEventSnapshots, reconcilePendingTurnWithEvents, settleInputResponseSubmissions, threadEventCursor, titleFromPrompt } from "./thread-storage.js";
 import { projectConversationMessages } from "./conversation-messages.js";
 import {
   activeTurnIdAfterPendingSubmission,
   hasTerminalSessionBoundary,
   hasSettledLatestTurn,
   isRetryableAgentFailure,
+  nextUnansweredApproval,
   projectInterruptedMessages,
   presentationSnapshot,
   stableUserMessageId,
@@ -92,6 +93,7 @@ export function AgentThreadView({
   commands,
   draftStorageKey,
   historyHasMore = false,
+  historyLoadError,
   historyLoading = false,
   isRecovering = false,
   isReconnecting = false,
@@ -112,11 +114,13 @@ export function AgentThreadView({
   recoveryError,
   reasoningLevels,
   thread,
+  welcome,
 }: {
   readonly client?: AgentWorkspaceClientConfig;
   readonly commands: readonly AgentPromptMenuItem[];
   readonly draftStorageKey: string;
   readonly historyHasMore?: boolean;
+  readonly historyLoadError?: string;
   readonly historyLoading?: boolean;
   readonly isRecovering?: boolean;
   readonly isReconnecting?: boolean;
@@ -129,7 +133,7 @@ export function AgentThreadView({
   readonly onEvent?: (event: SessionStreamEvent) => void;
   readonly onOpenDeliverable?: (deliverable: AgentSessionDeliverable) => void;
   readonly onOpenSubagent?: (sessionId: string) => void;
-  readonly onLoadEarlier?: () => void;
+  readonly onLoadEarlier?: (beforeInsert: () => void) => void | Promise<void>;
   readonly onRetryRecovery?: () => void;
   readonly onRecoveryNeeded: () => void;
   readonly providerReady: boolean;
@@ -137,6 +141,7 @@ export function AgentThreadView({
   readonly recoveryError?: string;
   readonly reasoningLevels: readonly string[];
   readonly thread: AgentThread;
+  readonly welcome?: import("./contracts.js").AgentWorkspaceWelcome;
 }) {
   const canSubmit = providerReady && !readOnly;
   const preferencesRef = useRef(thread.preferences);
@@ -159,21 +164,22 @@ export function AgentThreadView({
   const initialEventCountRef = useRef(thread.events.length);
   const initialStreamIndexRef = useRef(thread.session.streamIndex);
   const initialHistoryStartIndexRef = useRef(thread.transcriptWindow?.startIndex);
-  const initialEventsArePrefixRef = useRef(hasCompleteEveEventPrefix(thread));
+  const initialCheckpointRef = useRef(hasThreadEventCheckpoint(thread));
   const compactedEventsRef = useRef<SessionStreamEvent[]>(
-    initialEventsArePrefixRef.current ? [...thread.events] : [],
+    initialCheckpointRef.current ? [...thread.events] : [],
   );
   const compactedEventIdsRef = useRef(new Set(compactedEventsRef.current.map(eventIdentity)));
   const consumedStreamIndexRef = useRef(
-    initialEventsArePrefixRef.current ? thread.session.streamIndex : 0,
+    initialCheckpointRef.current ? thread.session.streamIndex : 0,
   );
   const coverageStartIndexRef = useRef<number | undefined>(
-    initialEventsArePrefixRef.current && thread.transcriptCoverage?.complete === true &&
+    initialCheckpointRef.current && !thread.transcriptWindow?.hasMoreBefore && !thread.transcriptWindow?.compacted &&
+      thread.transcriptCoverage?.complete === true &&
       thread.transcriptCoverage.endIndex === thread.session.streamIndex
       ? thread.transcriptCoverage.startIndex
       : thread.events.length === 0 && thread.session.streamIndex === 0
         ? 0
-        : !initialEventsArePrefixRef.current && thread.session.sessionId
+        : !initialCheckpointRef.current && thread.session.sessionId
           ? 0
           : undefined,
   );
@@ -523,7 +529,7 @@ export function AgentThreadView({
     auth: connection.auth,
     headers: connection.headers,
     baseUrl: connection.baseUrl,
-    initialEvents: initialEventsArePrefixRef.current ? thread.events : [],
+    initialEvents: initialCheckpointRef.current ? thread.events : [],
     initialSession: connection.initialSession,
     resume: connection.initialSession !== undefined,
     // The workspace owns the single pending-turn projection. Eve's default
@@ -921,7 +927,7 @@ export function AgentThreadView({
     ...resolvedInputRequestIds,
   ]);
   const pendingInputRequests = unresolvedInputRequests(authoritativeEvents, unavailableInputRequestIds);
-  const approvalRequest = pendingInputRequests.find((request) => request.request.kind === "approval");
+  const approvalRequest = nextUnansweredApproval(pendingInputRequests, authoritativeEvents);
   const approvalTakeover: AgentApprovalTakeover | undefined = approvalRequest
     ? {
         input: approvalRequest.call?.input,
@@ -1151,12 +1157,19 @@ export function AgentThreadView({
         acceptedPendingTurn = true;
       }
     }
+    // Attaching at the saved cursor briefly reports resuming, even for a
+    // completed history window. Only publish a lifecycle change if the
+    // attachment observes new progress or there is an active admission.
+    const resumingSavedHistory = thread.transcriptWindow && thread.status === "ready" &&
+      agent.status === "resuming" && streamIndex === thread.session.streamIndex &&
+      !liveTurnOpen && !pendingTurnInFlight;
     const nextStatus: AgentThread["status"] = cancellationRef.current.requested
       ? "cancelling"
       : effectiveTurnError ? "error" : awaitingInput ? "waiting"
         : pendingTurnInFlight ? "submitted"
           : liveTurnOpen && agent.status === "idle" ? "streaming"
-            : agent.status === "resuming" ? "submitted" : agent.status === "busy" ? "streaming" : "ready";
+            : agent.status === "resuming" && !resumingSavedHistory ? "submitted"
+              : agent.status === "busy" ? "streaming" : "ready";
     const metadataChanged = acceptedPendingTurn || acceptedQueuedTurn ||
       cancelledTurn !== undefined || nextStatus !== persistedThreadStatusRef.current;
     if (metadataChanged) {
@@ -1184,7 +1197,7 @@ export function AgentThreadView({
         updatedAt: Date.now(),
       });
     }
-  }, [agent.events, agent.session, agent.status, awaitingInput, effectiveTurnError, isRecovering, liveTurnOpen, onChange, pendingTurnInFlight, recoveryContextWindowTokens]);
+  }, [agent.events, agent.session, agent.status, awaitingInput, effectiveTurnError, isRecovering, liveTurnOpen, onChange, pendingTurnInFlight, recoveryContextWindowTokens, thread.session.streamIndex, thread.status, thread.transcriptWindow]);
 
   const hasInlineTurnFailure = Boolean(latestTurnFailure(projectionEvents)) ||
     latestTurnHasStepFailure(projectionEvents);
@@ -1209,7 +1222,7 @@ export function AgentThreadView({
       : effectiveTurnError
         ? { code: "agent_turn_failed", message: effectiveTurnError }
         : undefined;
-  const usage = summarizeUsage(agent.events);
+  const usage = useMemo(() => summarizeUsage(effectiveRenderEvents), [effectiveRenderEvents]);
 
   // Eve owns retries inside a durable model step. A failed HTTP submission is
   // outside that loop, however, so a transient gateway response before a
@@ -2455,6 +2468,8 @@ export function AgentThreadView({
     <AssistantRuntimeProvider runtime={assistantRuntime}>
       <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <AssistantThreadSurface
+        sessionId={agent.session?.sessionId ?? thread.session.sessionId}
+        welcome={welcome}
         assetUrl={client?.assetUrl}
           approvalTakeover={canSubmit ? approvalTakeover : undefined}
           cancellationState={cancellationState}
@@ -2486,7 +2501,9 @@ export function AgentThreadView({
           ) : undefined}
           draftStorageKey={draftStorageKey}
           historyHasMore={historyHasMore}
+          historyLoadError={historyLoadError}
           historyLoading={historyLoading}
+          historyNeedsMessages={projectionMessages.length === 0}
           historyStartIndex={thread.transcriptWindow?.startIndex}
           events={displayEvents}
           eveMessages={visibleMessages}
@@ -3063,30 +3080,6 @@ function isAgentTurnBusyError(error: unknown): boolean {
 
 function messagesFromEvents(events: readonly SessionStreamEvent[]): readonly EveMessage[] {
   return presentationSnapshot(events).messages;
-}
-
-function hasCompleteEveEventPrefix(thread: AgentThread): boolean {
-  if (!thread.session.sessionId) return thread.events.length === 0;
-  if (thread.events.length === 0) return thread.session.streamIndex === 0;
-  if (thread.transcriptWindow && thread.transcriptWindow.startIndex > 0) return false;
-
-  const coverage = thread.transcriptCoverage;
-  if (coverage && (!coverage.complete || coverage.startIndex !== 0)) return false;
-  const first = thread.events[0];
-  if (first?.type !== "session.started") return false;
-  // Prove coverage before hydrating a persisted v27 source log. A projection
-  // label alone need not force replay, but a missing line/fact still does.
-  let nextLine = 0;
-  let nextFact = 0;
-  for (const event of thread.events) {
-    if (event.meta.position.line !== nextLine || event.meta.position.index !== nextFact) return false;
-    if (event.meta.endOfLine === false) nextFact += 1;
-    else {
-      nextLine = event.meta.next ?? nextLine + 1;
-      nextFact = 0;
-    }
-  }
-  return nextFact === 0 && nextLine === thread.session.streamIndex;
 }
 
 /**

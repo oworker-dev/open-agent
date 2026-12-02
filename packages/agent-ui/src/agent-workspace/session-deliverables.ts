@@ -1,5 +1,21 @@
 import type { AgentDeliverableEndpoint, AgentSessionDeliverable, AgentWorkspaceClientConfig } from "./contracts.js";
 import type { SessionStreamEvent } from "eve/client";
+import type { EveMessage } from "eve/react";
+import { parseAgentHostDeliverables } from "@oworker/open-agent-contracts/host-capability";
+import type { AgentTurnDeliverable } from "./contracts.js";
+
+/** Tool parts belong to the projected assistant reply, including within a steered turn. */
+export function hostDeliverablesForMessage(message: EveMessage): readonly Extract<AgentTurnDeliverable, { kind: "host" }>[] {
+  const items = new Map<string, Extract<AgentTurnDeliverable, { kind: "host" }>>();
+  for (const part of message.parts) {
+    if (part.type !== "tool" || part.name !== "host_invoke" || part.state !== "completed" || !isRecord(part.output)) continue;
+    for (const item of parseAgentHostDeliverables(part.output.deliverables) ?? []) {
+      const key = JSON.stringify([item.id, item.version]);
+      if (!items.has(key)) items.set(key, { kind: "host", ...item });
+    }
+  }
+  return [...items.values()];
+}
 
 export function publicationVersionLabel(version: string | undefined): string | undefined {
   const label = version?.trim();

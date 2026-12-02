@@ -1,0 +1,16 @@
+{
+  "title": "开发者文档",
+  "pages": [
+    "index",
+    "introduction",
+    "installation",
+    "quickstart",
+    "usage",
+    "concepts",
+    "build-agent",
+    "integrations",
+    "capabilities",
+    "operations",
+    "reference"
+  ]
+}

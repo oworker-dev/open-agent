@@ -21,16 +21,31 @@ export class MailboxBoundaryInspectionTimeoutError extends Error {
   }
 }
 
-/** A reset can close the stream before its delivery receipt is readable. */
+/** Confirm retirement from durable facts; reset receipts do not represent model turns. */
 export async function resetMailboxSession(
   session: Pick<Session, "id" | "stream" | "reset">,
   reason?: string,
 ) {
   try {
     const receipt = await session.reset(reason ? { reason } : undefined);
-    const result = await receipt.result({ signal: AbortSignal.timeout(10_000) });
-    if (result.status === "failed") return result;
-    return { status: "reset" as const };
+    let retired = false;
+    let outcome: string | undefined;
+    // The server-side reset receipt opens a non-following stream in Eve 0.85.
+    // Its tail can precede the reset commit, so Delivery.result() can report a
+    // transport failure even though retirement succeeds just afterwards.
+    for await (const event of session.stream({ startIndex: -1, follow: true, signal: AbortSignal.timeout(10_000) })) {
+      if (event.type === "session.ended") retired = true;
+      if (event.type === "delivery.settled" && event.data.deliveryId === receipt.deliveryId) {
+        outcome = event.data.outcome;
+      }
+      if (event.meta.endOfLine === false) continue;
+      if (outcome && outcome !== "applied") return {
+        status: "failed" as const,
+        error: { code: "session_reset_failed", message: `The Agent session reset was ${outcome}.` },
+      };
+      if (retired) return { status: "reset" as const };
+    }
+    throw new Error("The reset stream ended without confirming session retirement.");
   } catch (error) {
     try {
       if ((await inspectMailboxBoundary(session, 3_000)).state === "terminal") {

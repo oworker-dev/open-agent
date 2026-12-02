@@ -44,6 +44,10 @@ export type AgentRuntimeSkillFile = string | {
     readonly encoding: "base64";
     readonly data: string;
 };
+/** Immutable, server-stored package in the authenticated host/tenant namespace. */
+export type AgentRuntimeSkillReference = {
+    readonly sha256: string;
+};
 export type AgentRuntimeSkillPackage = {
     readonly markdown: string;
     readonly files?: Readonly<Record<string, AgentRuntimeSkillFile>>;
@@ -60,6 +64,7 @@ export type AgentRuntimeExtension = AgentExtensionRef & {
     readonly label: string;
     readonly description: string;
     readonly skill?: AgentRuntimeSkillPackage;
+    readonly skillRef?: AgentRuntimeSkillReference;
     readonly mcp?: {
         readonly endpoint: string;
         readonly authProvider?: string;
@@ -85,4 +90,13 @@ export type AgentRuntimeConfigSnapshot = {
     readonly metadata?: Readonly<Record<string, JsonValue>>;
 };
 export declare function parseAgentRuntimeConfigSnapshot(value: unknown): AgentRuntimeConfigSnapshot;
+export declare function parseAgentRuntimeSkillReference(value: unknown): AgentRuntimeSkillReference;
+/** Published packages have separate bounds; the inline JWT allowance stays small. */
+export declare const AGENT_STORED_SKILL_LIMITS: {
+    readonly packageBytes: number;
+    readonly fileBytes: number;
+    readonly fileCount: 1024;
+    readonly requestBytes: number;
+};
+export declare function parseAgentRuntimeSkillPackage(value: unknown, storage?: "inline" | "stored"): AgentRuntimeSkillPackage;
 //# sourceMappingURL=runtime-config.d.ts.map

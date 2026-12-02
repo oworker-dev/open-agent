@@ -18,9 +18,9 @@ import { sanitizeAgentError } from "./error-presentation.js";
 import { AgentMailboxHttpError } from "./http-agent-mailbox.js";
 import { messagesFor } from "./i18n.js";
 import { interruptedTurnContextFromEvents, interruptedTurnContextsFromEvents, } from "./retained-context.js";
-import { appendThreadEventIndexed, editOperationId, eventIdentity, inputResponseSubmissionFailure, inputResponseSubmissionProjectsAnswer, latestEditableTurnId, mergeThreadEventSnapshots, reconcilePendingTurnWithEvents, settleInputResponseSubmissions, threadEventCursor, titleFromPrompt } from "./thread-storage.js";
+import { appendThreadEventIndexed, editOperationId, eventIdentity, hasThreadEventCheckpoint, inputResponseSubmissionFailure, inputResponseSubmissionProjectsAnswer, latestEditableTurnId, mergeThreadEventSnapshots, reconcilePendingTurnWithEvents, settleInputResponseSubmissions, threadEventCursor, titleFromPrompt } from "./thread-storage.js";
 import { projectConversationMessages } from "./conversation-messages.js";
-import { activeTurnIdAfterPendingSubmission, hasTerminalSessionBoundary, hasSettledLatestTurn, isRetryableAgentFailure, projectInterruptedMessages, presentationSnapshot, stableUserMessageId, syntheticMessageReceiptClientMessageId, unresolvedInputRequests, } from "./turn-presentation.js";
+import { activeTurnIdAfterPendingSubmission, hasTerminalSessionBoundary, hasSettledLatestTurn, isRetryableAgentFailure, nextUnansweredApproval, projectInterruptedMessages, presentationSnapshot, stableUserMessageId, syntheticMessageReceiptClientMessageId, unresolvedInputRequests, } from "./turn-presentation.js";
 import { summarizeUsage } from "./usage.js";
 const CANCELLATION_STREAM_REATTACH_AFTER_MS = 5_000;
 const MAX_PROVIDER_SUBMISSION_RETRIES = 3;
@@ -39,7 +39,7 @@ const LONG_RUNNING_STREAM_RECONNECT_POLICY = {
         maxDelayMs: 10_000,
     },
 };
-export function AgentThreadView({ client, commands, draftStorageKey, historyHasMore = false, historyLoading = false, isRecovering = false, isReconnecting = false, locale, mailbox, mentions, models, onChange, onCancelRecovery, onEvent, onOpenDeliverable, onOpenSubagent, onLoadEarlier, onRetryRecovery, onRecoveryNeeded, providerReady, readOnly = false, recoveryError, reasoningLevels, thread, }) {
+export function AgentThreadView({ client, commands, draftStorageKey, historyHasMore = false, historyLoadError, historyLoading = false, isRecovering = false, isReconnecting = false, locale, mailbox, mentions, models, onChange, onCancelRecovery, onEvent, onOpenDeliverable, onOpenSubagent, onLoadEarlier, onRetryRecovery, onRecoveryNeeded, providerReady, readOnly = false, recoveryError, reasoningLevels, thread, welcome, }) {
     const canSubmit = providerReady && !readOnly;
     const preferencesRef = useRef(thread.preferences);
     const latestEventsRef = useRef(thread.events);
@@ -61,16 +61,17 @@ export function AgentThreadView({ client, commands, draftStorageKey, historyHasM
     const initialEventCountRef = useRef(thread.events.length);
     const initialStreamIndexRef = useRef(thread.session.streamIndex);
     const initialHistoryStartIndexRef = useRef(thread.transcriptWindow?.startIndex);
-    const initialEventsArePrefixRef = useRef(hasCompleteEveEventPrefix(thread));
-    const compactedEventsRef = useRef(initialEventsArePrefixRef.current ? [...thread.events] : []);
+    const initialCheckpointRef = useRef(hasThreadEventCheckpoint(thread));
+    const compactedEventsRef = useRef(initialCheckpointRef.current ? [...thread.events] : []);
     const compactedEventIdsRef = useRef(new Set(compactedEventsRef.current.map(eventIdentity)));
-    const consumedStreamIndexRef = useRef(initialEventsArePrefixRef.current ? thread.session.streamIndex : 0);
-    const coverageStartIndexRef = useRef(initialEventsArePrefixRef.current && thread.transcriptCoverage?.complete === true &&
+    const consumedStreamIndexRef = useRef(initialCheckpointRef.current ? thread.session.streamIndex : 0);
+    const coverageStartIndexRef = useRef(initialCheckpointRef.current && !thread.transcriptWindow?.hasMoreBefore && !thread.transcriptWindow?.compacted &&
+        thread.transcriptCoverage?.complete === true &&
         thread.transcriptCoverage.endIndex === thread.session.streamIndex
         ? thread.transcriptCoverage.startIndex
         : thread.events.length === 0 && thread.session.streamIndex === 0
             ? 0
-            : !initialEventsArePrefixRef.current && thread.session.sessionId
+            : !initialCheckpointRef.current && thread.session.sessionId
                 ? 0
                 : undefined);
     const checkpointDirtyRef = useRef(false);
@@ -310,7 +311,7 @@ export function AgentThreadView({ client, commands, draftStorageKey, historyHasM
         auth: connection.auth,
         headers: connection.headers,
         baseUrl: connection.baseUrl,
-        initialEvents: initialEventsArePrefixRef.current ? thread.events : [],
+        initialEvents: initialCheckpointRef.current ? thread.events : [],
         initialSession: connection.initialSession,
         resume: connection.initialSession !== undefined,
         optimistic: false,
@@ -546,7 +547,7 @@ export function AgentThreadView({ client, commands, draftStorageKey, historyHasM
         ...resolvedInputRequestIds,
     ]);
     const pendingInputRequests = unresolvedInputRequests(authoritativeEvents, unavailableInputRequestIds);
-    const approvalRequest = pendingInputRequests.find((request) => request.request.kind === "approval");
+    const approvalRequest = nextUnansweredApproval(pendingInputRequests, authoritativeEvents);
     const approvalTakeover = approvalRequest
         ? {
             input: approvalRequest.call?.input,
@@ -722,12 +723,16 @@ export function AgentThreadView({ client, commands, draftStorageKey, historyHasM
                 acceptedPendingTurn = true;
             }
         }
+        const resumingSavedHistory = thread.transcriptWindow && thread.status === "ready" &&
+            agent.status === "resuming" && streamIndex === thread.session.streamIndex &&
+            !liveTurnOpen && !pendingTurnInFlight;
         const nextStatus = cancellationRef.current.requested
             ? "cancelling"
             : effectiveTurnError ? "error" : awaitingInput ? "waiting"
                 : pendingTurnInFlight ? "submitted"
                     : liveTurnOpen && agent.status === "idle" ? "streaming"
-                        : agent.status === "resuming" ? "submitted" : agent.status === "busy" ? "streaming" : "ready";
+                        : agent.status === "resuming" && !resumingSavedHistory ? "submitted"
+                            : agent.status === "busy" ? "streaming" : "ready";
         const metadataChanged = acceptedPendingTurn || acceptedQueuedTurn ||
             cancelledTurn !== undefined || nextStatus !== persistedThreadStatusRef.current;
         if (metadataChanged) {
@@ -750,7 +755,7 @@ export function AgentThreadView({ client, commands, draftStorageKey, historyHasM
                 updatedAt: Date.now(),
             });
         }
-    }, [agent.events, agent.session, agent.status, awaitingInput, effectiveTurnError, isRecovering, liveTurnOpen, onChange, pendingTurnInFlight, recoveryContextWindowTokens]);
+    }, [agent.events, agent.session, agent.status, awaitingInput, effectiveTurnError, isRecovering, liveTurnOpen, onChange, pendingTurnInFlight, recoveryContextWindowTokens, thread.session.streamIndex, thread.status, thread.transcriptWindow]);
     const hasInlineTurnFailure = Boolean(latestTurnFailure(projectionEvents)) ||
         latestTurnHasStepFailure(projectionEvents);
     const transportError = agent.error?.message;
@@ -769,7 +774,7 @@ export function AgentThreadView({ client, commands, draftStorageKey, historyHasM
             : effectiveTurnError
                 ? { code: "agent_turn_failed", message: effectiveTurnError }
                 : undefined;
-    const usage = summarizeUsage(agent.events);
+    const usage = useMemo(() => summarizeUsage(effectiveRenderEvents), [effectiveRenderEvents]);
     useEffect(() => {
         const error = agent.error;
         const pending = thread.pendingTurn ?? pendingTurnRef.current;
@@ -1710,7 +1715,7 @@ export function AgentThreadView({ client, commands, draftStorageKey, historyHasM
     const closeInputRequest = (requestId) => closeInputRequests([requestId]);
     const visibleQueuedTurns = thread.queuedTurns.filter((turn) => !queuedTurnWasConsumed(turn));
     const showRecoveryStatus = isReconnecting && displayPendingTurn?.operation !== "edit";
-    return (_jsx(AssistantRuntimeProvider, { runtime: assistantRuntime, children: _jsx("main", { className: "flex min-h-0 flex-1 flex-col overflow-hidden", children: _jsx(AssistantThreadSurface, { assetUrl: client?.assetUrl, approvalTakeover: canSubmit ? approvalTakeover : undefined, cancellationState: cancellationState, commands: commands, composerHidden: readOnly, composerTop: inputResponseError || showRecoveryStatus || visibleQueuedTurns.length > 0 || queueError ? (_jsxs(_Fragment, { children: [inputResponseError ? (_jsx("p", { className: "border-b border-border/60 px-2 py-2 text-sm text-destructive", "data-agent-input-response-error": true, role: "alert", children: inputResponseError })) : null, showRecoveryStatus ? (_jsxs("div", { className: "flex items-center gap-2 border-b border-border/60 px-1 pb-2 text-xs text-muted-foreground", "data-agent-recovery-status": true, role: "status", children: [_jsx(LoaderCircleIcon, { className: "size-3.5 animate-spin" }), _jsx("span", { children: messages.reconnecting })] })) : null, visibleQueuedTurns.length > 0 || queueError ? (_jsx(FollowUpQueue, { error: queueError, messages: messages, onRemove: removeQueuedTurn, onRetry: markQueuedTurnForRetry, turns: visibleQueuedTurns })) : null] })) : undefined, draftStorageKey: draftStorageKey, historyHasMore: historyHasMore, historyLoading: historyLoading, historyStartIndex: thread.transcriptWindow?.startIndex, events: displayEvents, eveMessages: visibleMessages, fallbackStartedAt: displayPendingTurn?.submittedAt, inputDisabled: inputLocked, isBusy: isBusy, isRestoring: agent.status === "resuming", messageEditingAllowed: !readOnly && latestEditableTurnId(projectionEvents) !== undefined, sessionTerminal: sessionTerminal, sessionSettled: editBoundarySettled, onCancel: requestCancellation, locale: locale, mentions: mentions, messages: messages, models: models, onInputResponses: respond, onCloseInputRequest: closeInputRequest, onOpenDeliverable: onOpenDeliverable, onOpenSubagent: onOpenSubagent, onLoadEarlier: onLoadEarlier, onPreferencesChange: (preferences) => onChange({ preferences }), onDraftRestoreConsumed: (id) => {
+    return (_jsx(AssistantRuntimeProvider, { runtime: assistantRuntime, children: _jsx("main", { className: "flex min-h-0 flex-1 flex-col overflow-hidden", children: _jsx(AssistantThreadSurface, { sessionId: agent.session?.sessionId ?? thread.session.sessionId, welcome: welcome, assetUrl: client?.assetUrl, approvalTakeover: canSubmit ? approvalTakeover : undefined, cancellationState: cancellationState, commands: commands, composerHidden: readOnly, composerTop: inputResponseError || showRecoveryStatus || visibleQueuedTurns.length > 0 || queueError ? (_jsxs(_Fragment, { children: [inputResponseError ? (_jsx("p", { className: "border-b border-border/60 px-2 py-2 text-sm text-destructive", "data-agent-input-response-error": true, role: "alert", children: inputResponseError })) : null, showRecoveryStatus ? (_jsxs("div", { className: "flex items-center gap-2 border-b border-border/60 px-1 pb-2 text-xs text-muted-foreground", "data-agent-recovery-status": true, role: "status", children: [_jsx(LoaderCircleIcon, { className: "size-3.5 animate-spin" }), _jsx("span", { children: messages.reconnecting })] })) : null, visibleQueuedTurns.length > 0 || queueError ? (_jsx(FollowUpQueue, { error: queueError, messages: messages, onRemove: removeQueuedTurn, onRetry: markQueuedTurnForRetry, turns: visibleQueuedTurns })) : null] })) : undefined, draftStorageKey: draftStorageKey, historyHasMore: historyHasMore, historyLoadError: historyLoadError, historyLoading: historyLoading, historyNeedsMessages: projectionMessages.length === 0, historyStartIndex: thread.transcriptWindow?.startIndex, events: displayEvents, eveMessages: visibleMessages, fallbackStartedAt: displayPendingTurn?.submittedAt, inputDisabled: inputLocked, isBusy: isBusy, isRestoring: agent.status === "resuming", messageEditingAllowed: !readOnly && latestEditableTurnId(projectionEvents) !== undefined, sessionTerminal: sessionTerminal, sessionSettled: editBoundarySettled, onCancel: requestCancellation, locale: locale, mentions: mentions, messages: messages, models: models, onInputResponses: respond, onCloseInputRequest: closeInputRequest, onOpenDeliverable: onOpenDeliverable, onOpenSubagent: onOpenSubagent, onLoadEarlier: onLoadEarlier, onPreferencesChange: (preferences) => onChange({ preferences }), onDraftRestoreConsumed: (id) => {
                     if (thread.draftRestore?.id === id)
                         onChange({ draftRestore: undefined });
                 }, onRetryRuntimeError: recoveryError ? onRetryRecovery : undefined, closedInputRequestIds: closedInputRequestIdsRef.current, preferences: thread.preferences, reasoningLevels: reasoningLevels, draftRestore: thread.draftRestore, runtimeFailure: runtimeFailure, runtimeError: runtimeError, runtimeRetry: providerRetry, usage: usage }) }) }));
@@ -2056,33 +2061,6 @@ function isAgentTurnBusyError(error) {
 }
 function messagesFromEvents(events) {
     return presentationSnapshot(events).messages;
-}
-function hasCompleteEveEventPrefix(thread) {
-    if (!thread.session.sessionId)
-        return thread.events.length === 0;
-    if (thread.events.length === 0)
-        return thread.session.streamIndex === 0;
-    if (thread.transcriptWindow && thread.transcriptWindow.startIndex > 0)
-        return false;
-    const coverage = thread.transcriptCoverage;
-    if (coverage && (!coverage.complete || coverage.startIndex !== 0))
-        return false;
-    const first = thread.events[0];
-    if (first?.type !== "session.started")
-        return false;
-    let nextLine = 0;
-    let nextFact = 0;
-    for (const event of thread.events) {
-        if (event.meta.position.line !== nextLine || event.meta.position.index !== nextFact)
-            return false;
-        if (event.meta.endOfLine === false)
-            nextFact += 1;
-        else {
-            nextLine = event.meta.next ?? nextLine + 1;
-            nextFact = 0;
-        }
-    }
-    return nextFact === 0 && nextLine === thread.session.streamIndex;
 }
 function recoverySnapshotContainsLiveStructure(liveEvents, recoveryEvents) {
     if (liveEvents.length === 0)

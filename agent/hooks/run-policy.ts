@@ -1,4 +1,5 @@
 import { defineHook } from "eve/hooks";
+import { applyRequestedSessionConfiguration, observeSessionConfiguration, sessionConfigurationState } from "../lib/session-configuration.ts";
 
 import {
   initializeRunPolicy,
@@ -14,8 +15,9 @@ export default defineHook({
       initializeRunPolicy(ctx.now.getTime());
       readAgentRunPolicy(ctx);
     },
-    "turn.started"(_event, ctx) {
-      recordRunPolicyBoundary(readAgentRunPolicy(ctx), "turn", 1, ctx.now.getTime());
+    async "turn.started"(_event, ctx) {
+      await applyRequestedSessionConfiguration(ctx);
+      recordRunPolicyBoundary(readEffectiveRunPolicy(ctx), "turn", 1, ctx.now.getTime());
     },
     "delivery.consumed"(_event, ctx) {
       recordRunPolicyActivity(true, ctx.now.getTime());
@@ -23,21 +25,26 @@ export default defineHook({
     "turn.paused"(_event, ctx) {
       recordRunPolicyActivity(false, ctx.now.getTime());
     },
-    "turn.settled"(_event, ctx) {
+    async "turn.settled"(_event, ctx) {
       recordRunPolicyActivity(false, ctx.now.getTime());
+      await observeSessionConfiguration(ctx);
     },
     "model.requested"(_event, ctx) {
-      recordRunPolicyBoundary(readAgentRunPolicy(ctx), "model", 1, ctx.now.getTime());
+      recordRunPolicyBoundary(readEffectiveRunPolicy(ctx), "model", 1, ctx.now.getTime());
     },
     "call.requested"(_event, ctx) {
-      recordRunPolicyBoundary(readAgentRunPolicy(ctx), "tool", 1, ctx.now.getTime());
+      recordRunPolicyBoundary(readEffectiveRunPolicy(ctx), "tool", 1, ctx.now.getTime());
     },
     "usage.recorded"(event, ctx) {
       const usage = toUsage(event.data.usage);
-      recordRunPolicyUsage(readAgentRunPolicy(ctx), usage, ctx.now.getTime());
+      recordRunPolicyUsage(readEffectiveRunPolicy(ctx), usage, ctx.now.getTime());
     },
   },
 });
+
+function readEffectiveRunPolicy(ctx: Parameters<typeof readAgentRunPolicy>[0]) {
+  return readAgentRunPolicy(ctx, sessionConfigurationState.get()?.configuration.limits);
+}
 
 function toUsage(value: unknown) {
   if (!value || typeof value !== "object" || Array.isArray(value)) {

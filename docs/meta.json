@@ -1,0 +1,9 @@
+{
+  "title": "Open Agent",
+  "pages": [
+    "index",
+    "shared",
+    "public",
+    "internal"
+  ]
+}

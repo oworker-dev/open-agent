@@ -6,7 +6,7 @@ import { activeTurn, session as sessionState, waiting } from "eve/events";
 import { AgentThreadView } from "./agent-thread.js";
 import { AgentHistoryLoading } from "./history-loading.js";
 import { attachAgentSession, createAgentSession } from "./agent-client.js";
-import { AGENT_THREAD_STORAGE_VERSION, appendThreadEventIndexed, eventIdentity, threadEventCursor, compactThreadEvents } from "./thread-storage.js";
+import { AGENT_THREAD_STORAGE_VERSION, appendThreadEventIndexed, compactThreadEvents, eventIdentity, hasThreadEventCheckpoint, mergeTranscriptWindows, threadEventCursor } from "./thread-storage.js";
 export function AgentChildSessionView({ client, commands, locale, mailbox, mentions, models, onEvent, onOpenDeliverable, onOpenSubagent, onStorageError, preferences, providerReady = true, readOnly = false, reasoningLevels, sessionId, storageKey, threadStorage, }) {
     const [thread, setThread] = useState();
     const [loadError, setLoadError] = useState();
@@ -166,38 +166,33 @@ export function AgentChildSessionView({ client, commands, locale, mailbox, menti
                     const storedCollection = await threadStorage.load(childStorageKey);
                     storedThread = storedCollection.threads.find((candidate) => candidate.id === sessionId);
                 }
-                const snapshot = storedWindow
-                    ? undefined
-                    : await readChildSnapshot(session, controller.signal);
+                const checkpoint = storedThread && storedWindow
+                    ? { ...storedThread, transcriptWindow: storedWindow }
+                    : undefined;
+                const recovered = checkpoint && hasThreadEventCheckpoint(checkpoint)
+                    ? checkpoint
+                    : await session.snapshot({ signal: controller.signal });
                 if (disposed)
                     return;
                 const childDefaults = storedThread?.preferences ?? preferences;
-                const initialEvents = storedWindow
-                    ? storedThread?.events ?? []
-                    : snapshot?.events ?? [];
-                const initialSession = storedWindow
-                    ? {
-                        ...(storedThread?.session ?? {}),
-                        sessionId,
-                        streamIndex: storedWindow.endIndex,
-                    }
-                    : snapshot.session;
+                const reusedWindow = recovered === checkpoint ? storedWindow : undefined;
                 const hydratedThread = {
                     ...createChildThread(sessionId, preferences),
                     ...(storedThread ? persistedChildControls(storedThread) : {}),
-                    events: initialEvents,
+                    events: recovered.events,
                     id: sessionId,
                     preferences: childDefaults,
-                    ...(storedWindow ? { transcriptWindow: storedWindow } : {}),
-                    session: initialSession,
-                    status: statusFromEvents(initialEvents),
+                    ...(reusedWindow ? { transcriptWindow: reusedWindow } : {}),
+                    session: { ...recovered.session, sessionId },
+                    status: statusFromEvents(recovered.events),
                     updatedAt: Date.now(),
                 };
                 setThread(hydratedThread);
                 threadRef.current = hydratedThread;
-                if (storedWindow || !initialEvents.length || !isChildSnapshotBoundary(initialEvents.at(-1)))
+                const lastEvent = recovered.events.at(-1);
+                if (reusedWindow || !lastEvent || !isChildSnapshotBoundary(lastEvent))
                     followChild(hydratedThread);
-                if (!storedWindow)
+                if (!reusedWindow)
                     schedulePersistedChild(hydratedThread);
             }
             catch (error) {
@@ -243,12 +238,7 @@ export function AgentChildSessionView({ client, commands, locale, mailbox, menti
                 return {
                     ...latest,
                     events: compactThreadEvents([...loaded.thread.events, ...latest.events]),
-                    transcriptWindow: {
-                        endIndex: Math.max(latestWindow.endIndex, loaded.window.endIndex),
-                        hasMoreBefore: loaded.window.hasMoreBefore,
-                        startIndex: loaded.window.startIndex,
-                        total: Math.max(latestWindow.total, loaded.window.total),
-                    },
+                    transcriptWindow: mergeTranscriptWindows(latestWindow, loaded.window),
                     updatedAt: Date.now(),
                 };
             });
@@ -282,9 +272,6 @@ function persistedChildControls(thread) {
         ...(thread.retainedContext ? { retainedContext: thread.retainedContext } : {}),
         queuedTurns: thread.queuedTurns,
     };
-}
-async function readChildSnapshot(session, signal) {
-    return await session.snapshot({ signal });
 }
 function isChildSnapshotBoundary(event) {
     return event.type === "turn.settled" || event.type === "session.ended" || event.type === "delivery.settled";

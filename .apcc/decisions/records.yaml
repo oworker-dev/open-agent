@@ -1,0 +1,31 @@
+items:
+  - id: decision
+    name: 公开文档站与项目控制面分离
+    description: APCC 继续管理项目与内部站，外部开发者站使用独立静态 VitePress 构建。
+    docPath: null
+    category: architecture
+    proposedBy: codex-maintainer
+    context: 浏览器验收证实 APCC 0.5 的纯文档产物仍把首页导向控制台，无法满足外部阅读入口。
+    impactOfNoAction: 外部开发者看到空控制台和无效首页，内部控制面与公开交付边界也更难维护。
+    expectedOutcome: 公开站仅编译 docs/public，具有清晰导航、全文搜索、代码复制、窄屏与独立静态部署。
+    boundary: 只改变文档构建，不修改 agent 运行时；不推送或公开部署。
+    status: approved
+    decisionSummary: 本轮文档建设范围内采用独立公开静态站；APCC 仅用于项目治理和可信维护站，构建以物理内容目录隔离避免控制面泄漏。
+    revisitCondition: APCC 后续原生支持独立品牌、纯文档首页与控制面关闭且经浏览器验收后再评估。
+    createdAt: 2026-11-16T20:34:48.474Z
+    decidedAt: 2026-11-16T20:35:08.188Z
+  - id: skill
+    name: 宿主知识使用外部标准 Skill 引用
+    description: 沿用标准 Skill 目录和 Eve 原生准备，源包正文留在对象存储，JWT 只携带按摘要固定的引用。
+    docPath: internal/host-integration-delivery-2026-11-17.md
+    category: architecture
+    proposedBy: codex-maintainer
+    context: 宿主原文进入 JWT 会产生请求头风险，旧内联解析上限也不适合较大的文件知识库；用户已授权通用宿主需求落地。
+    impactOfNoAction: 宿主只能重复传送原文或维护重复检索接口，缺少稳定的文件入沙箱路径。
+    expectedOutcome: 受信宿主后端发布一次，授权会话按原生 Skill 机制检索资料，源与会话副本隔离且版本可恢复。
+    boundary: 不新增向量库或管理后台；有界32MiB源包，独立会话可写副本；available不是sandbox ready；本轮候选交付不触发远端发布或共享服务升级。
+    status: approved
+    decisionSummary: 按用户授权完成通用宿主能力：标准目录发布到按issuer/host/tenant隔离的不可变源，JWT只引用摘要，复用Eve动态Skill及原生沙箱准备；不建设第二套检索或准备状态机。
+    revisitCondition: 当真实资料超出32MiB包限额、需要严格只读挂载或原生准备状态不足以支持真实交付时，基于测量独立评估。
+    createdAt: 2026-11-17T09:07:49.314Z
+    decidedAt: 2026-11-17T09:07:58.167Z

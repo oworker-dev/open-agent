@@ -1,5 +1,5 @@
 import { conversationOf } from "eve/client";
-import { activeTurn, call, children, contentPreviews, failure, openInteractions, parts, runs, session, task, turn, turns } from "eve/events";
+import { activeTurn, call, children, contentPreviews, failure, openInteractions, part, parts, runs, session, task, turn, turns } from "eve/events";
 export function mergeSubagentSessions(events, durable = []) {
     const projected = presentSubagentSessions(events);
     const bySession = new Map(durable.map((child) => [child.childSessionId, child]));
@@ -36,7 +36,12 @@ function durableStatus(status) {
         return "cancelled";
     return status;
 }
+function isInputBudgetFailure(failure) {
+    return failure?.code === "HOOK_FAILED" && failure.message.startsWith("AgentRun policy exceeded maxInputTokens");
+}
 export function classifyAgentFailure(failure) {
+    if (isInputBudgetFailure(failure))
+        return "input-budget";
     const code = failure.code.toLocaleLowerCase();
     const message = failure.message.toLocaleLowerCase();
     const value = `${code} ${message}`;
@@ -49,6 +54,8 @@ export function classifyAgentFailure(failure) {
     return "unknown";
 }
 export function isRetryableAgentFailure(failure) {
+    if (isInputBudgetFailure(failure))
+        return false;
     if (failure.retryable !== undefined)
         return failure.retryable;
     if (failure.statusCode !== undefined && failure.statusCode >= 400 && failure.statusCode < 500) {
@@ -70,13 +77,31 @@ export function presentationSnapshot(events) {
     snapshots.set(events, { length: events.length, last: events.at(-1), value });
     return value;
 }
+const runsByView = new WeakMap();
+function runsForTurn(view, turnId) {
+    let index = runsByView.get(view);
+    if (!index) {
+        const grouped = new Map();
+        for (const run of runs(view)) {
+            if (!run.turnId)
+                continue;
+            const entries = grouped.get(run.turnId) ?? [];
+            entries.push(run);
+            grouped.set(run.turnId, entries);
+        }
+        index = grouped;
+        runsByView.set(view, index);
+    }
+    return index.get(turnId) ?? [];
+}
 export function eventTurnId(event) {
     return event.scope?.turnId ?? ("turnId" in event.data ? event.data.turnId : undefined);
 }
 export function eventStepIndex(event, events) {
     const runId = event.scope?.runId ?? ("runId" in event.data ? event.data.runId : undefined);
     const turnId = eventTurnId(event);
-    const allRuns = runs(presentationSnapshot(events).view, turnId ? { turnId } : undefined);
+    const view = presentationSnapshot(events).view;
+    const allRuns = turnId ? runsForTurn(view, turnId) : runs(view);
     return runId ? ((index) => index < 0 ? undefined : index)(allRuns.findIndex((candidate) => candidate.runId === runId)) : undefined;
 }
 export function eventTimestamp(event) {
@@ -150,12 +175,15 @@ export function presentAgentStep(events, turnId, stepIndex) {
     if (!turnId)
         return { status: "running" };
     const view = presentationSnapshot(events).view;
-    const run = runs(view, { turnId })[stepIndex];
-    const latest = runs(view, { turnId }).at(-1);
+    const turnRuns = runsForTurn(view, turnId);
+    const run = turnRuns[stepIndex];
+    const latest = turnRuns.at(-1);
     const terminalFailure = latest?.runId === run?.runId ? failure(view, turnId) : undefined;
     const runFailure = run?.outcome === "failed" ? run.error : undefined;
-    const error = terminalFailure ?? runFailure;
-    const retries = events.flatMap((event) => event.type === "model.retried" && event.data.runId === run?.runId
+    const stepFailure = terminalFailure ?? runFailure;
+    const inputBudgetReached = isInputBudgetFailure(stepFailure);
+    const error = inputBudgetReached ? undefined : stepFailure;
+    const retries = inputBudgetReached ? [] : events.flatMap((event) => event.type === "model.retried" && event.data.runId === run?.runId
         ? [{ attempt: event.data.attempt + 1, error: event.data.error, ...(error ? { exhausted: true } : {}) }]
         : []);
     return {
@@ -163,14 +191,14 @@ export function presentAgentStep(events, turnId, stepIndex) {
         ...(timestamp(run?.endedAt) !== undefined ? { endedAt: timestamp(run?.endedAt) } : {}),
         ...(error ? { failure: error } : {}),
         ...(retries.length ? { retries, retry: retries.at(-1) } : {}),
-        status: error ? "failed" : run?.status === "settled" ? "completed" : "running",
+        status: stepFailure ? "failed" : run?.status === "settled" ? "completed" : "running",
     };
 }
 export function reasoningContentForStep(events, turnId, stepIndex) {
     if (!turnId)
         return "";
     const view = presentationSnapshot(events).view;
-    const selected = runs(view, { turnId }).filter((_run, index) => stepIndex === undefined || index === stepIndex);
+    const selected = runsForTurn(view, turnId).filter((_run, index) => stepIndex === undefined || index === stepIndex);
     const ids = new Set(selected.map((run) => run.runId));
     return [...parts(view, { turnId, kind: "reasoning" }).flatMap((part) => ids.has(part.runId) && typeof part.value === "string" ? [part.value] : []),
         ...contentPreviews(view).flatMap((part) => part.kind === "reasoning" && part.runId && ids.has(part.runId) ? [part.text] : [])].join("\n\n").trim();
@@ -179,7 +207,7 @@ export function reasoningTiming(events, turnId, stepIndex) {
     if (!turnId)
         return {};
     const view = presentationSnapshot(events).view;
-    const run = runs(view, { turnId })[stepIndex ?? 0];
+    const run = runsForTurn(view, turnId)[stepIndex ?? 0];
     const step = presentAgentStep(events, turnId, stepIndex ?? 0);
     const retryIndex = events.findLastIndex((event) => event.type === "model.retried" && event.data.runId === run?.runId);
     const completed = events.findLast((event, index) => index > retryIndex && event.type === "content.completed" && event.data.kind === "reasoning" && event.data.runId === run?.runId);
@@ -209,13 +237,20 @@ export function presentAgentTurn(message, events, closedIds = new Set()) {
     const segment = eventsForAssistantSegment(message, events);
     const interactionIds = new Set(message.parts.flatMap((part) => part.type === "interaction"
         ? [part.interactionId] : part.type === "tool" && part.interaction ? [part.interaction.interactionId] : []));
-    const pending = unresolvedInputRequests(events, closedIds).filter((item) => interactionIds.has(item.interactionId));
-    const hasExecution = isLocallyInterruptedMessage(message) || message.parts.some((part) => part.type !== "text") || runs(view, { turnId }).length > 0 || pending.length > 0;
+    const pending = interactionIds.size
+        ? unresolvedInputRequests(events, closedIds).filter((item) => interactionIds.has(item.interactionId))
+        : [];
+    const turnRuns = runsForTurn(view, turnId);
+    const hasExecution = isLocallyInterruptedMessage(message) || message.parts.some((part) => part.type !== "text") || turnRuns.length > 0 || pending.length > 0;
     if (!hasExecution)
         return undefined;
     const showExecutionGroup = pending.length > 0 || message.parts.some((part) => part.type === "interaction" || part.type === "tool" && part.kind !== "control");
-    const replyIds = new Set(parts(view, { turnId }).filter((part) => part.kind === "text" && part.phase === "reply").map((part) => part.partId));
-    const finalPart = message.parts.findLast((part) => part.type === "text" && part.id !== undefined && replyIds.has(part.id));
+    const finalPart = message.parts.findLast((candidate) => {
+        if (candidate.type !== "text" || candidate.id === undefined)
+            return false;
+        const content = part(view, candidate.id);
+        return content?.kind === "text" && content.phase === "reply" && turnRuns.some((run) => run.runId === content.runId);
+    });
     let ended = timestamp(owner?.endedAt);
     let status;
     if (isLocallyInterruptedMessage(message))
@@ -244,6 +279,26 @@ export function presentAgentTurn(message, events, closedIds = new Set()) {
 export function syntheticMessageReceiptClientMessageId(event, _ordinal) { return event.data.deliveryId; }
 export function unresolvedInputRequests(events, closedIds = new Set()) {
     return openInteractions(presentationSnapshot(events).view).filter((item) => !closedIds.has(item.interactionId));
+}
+export function nextUnansweredApproval(requests, events) {
+    const approvals = requests.filter((item) => item.request.kind === "approval");
+    if (!approvals[0]?.answer)
+        return approvals[0];
+    const submitted = new Map();
+    const admitted = new Set();
+    for (const event of events) {
+        if (event.type === "response.submitted") {
+            submitted.set(event.data.responseId, event.data.interactionId);
+        }
+        else if (event.type === "response.admitted") {
+            admitted.add(event.data.responseId);
+        }
+        else if (event.type === "response.settled") {
+            admitted.delete(event.data.responseId);
+        }
+    }
+    const answered = new Set([...admitted].map((id) => submitted.get(id)));
+    return approvals.find((item) => !answered.has(item.interactionId));
 }
 export function hasUnresolvedInputRequests(events, closedIds = new Set()) { return unresolvedInputRequests(events, closedIds).length > 0; }
 export function hasSettledLatestTurn(events) {
@@ -289,21 +344,70 @@ export function presentSubagentSessions(events) {
     }
     return [...sessions.values()];
 }
+function indexAssistantSegments(events) {
+    const turnEvents = new Map();
+    const turnStarts = new Map();
+    const receipts = new Map();
+    for (const [index, event] of events.entries()) {
+        const turnId = eventTurnId(event);
+        if (turnId) {
+            const entries = turnEvents.get(turnId) ?? [];
+            entries.push({ event, index });
+            turnEvents.set(turnId, entries);
+        }
+        if (event.type === "turn.started" && !turnStarts.has(event.data.turnId))
+            turnStarts.set(event.data.turnId, index);
+        if (event.type === "delivery.consumed") {
+            const id = `${event.data.deliveryId}:user`;
+            if (!receipts.has(id))
+                receipts.set(id, index);
+        }
+    }
+    const messages = presentationSnapshot(events).messages;
+    const previousUser = new Map();
+    const nextUser = new Map();
+    const boundaries = new Map();
+    for (const message of messages) {
+        const turnId = message.metadata?.turnId;
+        if (!turnId)
+            continue;
+        const id = previousUser.get(turnId);
+        boundaries.set(message.id, { start: id ? receipts.get(id) : undefined });
+        if (message.role === "user")
+            previousUser.set(turnId, message.id);
+    }
+    for (let index = messages.length - 1; index >= 0; index--) {
+        const message = messages[index];
+        const turnId = message.metadata?.turnId;
+        if (!turnId)
+            continue;
+        const id = nextUser.get(turnId);
+        if (id)
+            boundaries.get(message.id).end = receipts.get(id);
+        if (message.role === "user")
+            nextUser.set(turnId, message.id);
+    }
+    return { boundaries, turnEvents, turnStarts };
+}
+const assistantSegments = new WeakMap();
 export function eventsForAssistantSegment(message, events) {
     const turnId = message.metadata?.turnId;
     if (!turnId)
         return { events: [] };
-    const messages = presentationSnapshot(events).messages;
-    let index = messages.findIndex((item) => item.id === message.id);
-    if (index < 0)
-        index = messages.findIndex((item) => item.id === `${turnId}:assistant`);
-    const previousUser = messages.slice(0, index < 0 ? 0 : index).findLast((item) => item.role === "user" && item.metadata?.turnId === turnId);
-    const nextUser = index < 0 ? undefined : messages.slice(index + 1).find((item) => item.role === "user" && item.metadata?.turnId === turnId);
-    const receiptIndex = (user) => user ? events.findIndex((event) => event.type === "delivery.consumed" && `${event.data.deliveryId}:user` === user.id) : -1;
-    const receipt = receiptIndex(previousUser);
-    const start = receipt >= 0 ? receipt : events.findIndex((event) => event.type === "turn.started" && event.data.turnId === turnId);
-    const next = receiptIndex(nextUser);
-    return { events: events.slice(Math.max(0, start), next < 0 ? undefined : next).filter((event) => eventTurnId(event) === turnId), ...(next >= 0 ? { settledAt: eventTimestamp(events[next]) } : {}) };
+    let cached = assistantSegments.get(events);
+    const last = events.at(-1);
+    if (!cached || cached.length !== events.length || cached.last !== last) {
+        cached = { length: events.length, last, index: indexAssistantSegments(events) };
+        assistantSegments.set(events, cached);
+    }
+    const { boundaries, turnEvents, turnStarts } = cached.index;
+    const boundary = boundaries.get(message.id) ?? boundaries.get(`${turnId}:assistant`);
+    const start = boundary?.start ?? turnStarts.get(turnId) ?? 0;
+    const end = boundary?.end;
+    return {
+        events: (turnEvents.get(turnId) ?? []).flatMap(({ event, index }) => index >= start && (end === undefined || index < end) ? [event] : []),
+        ...(end !== undefined ? { settledAt: eventTimestamp(events[end]) } : {}),
+    };
 }
 export function hasModelStepOutput(events, turnId, stepIndex) {
     if (!turnId)
@@ -316,7 +420,7 @@ export function withThinkingPlaceholder(message, events) {
     if (!turnId || message.metadata?.status !== "streaming" || isLocallyInterruptedMessage(message))
         return message.parts;
     const view = presentationSnapshot(events).view;
-    const steps = runs(view, { turnId });
+    const steps = runsForTurn(view, turnId);
     const stepIndex = steps.length - 1;
     const run = steps[stepIndex];
     if (!run || run.status === "settled" || message.parts.some((part) => part.type === "reasoning" && part.stepIndex === stepIndex))

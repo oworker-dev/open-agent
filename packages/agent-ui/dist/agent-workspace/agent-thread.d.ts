@@ -2,11 +2,12 @@ import { type SessionStreamEvent } from "eve/client";
 import { type EveMessage } from "eve/react";
 import type { AgentModelOption, AgentPromptMenuItem, AgentQueuedTurn, AgentSessionDeliverable, AgentThread, AgentThreadPatch, AgentWorkspaceClientConfig, AgentWorkspaceMailbox } from "./contracts.js";
 import { type AgentLocale, type AgentMessages } from "./i18n.js";
-export declare function AgentThreadView({ client, commands, draftStorageKey, historyHasMore, historyLoading, isRecovering, isReconnecting, locale, mailbox, mentions, models, onChange, onCancelRecovery, onEvent, onOpenDeliverable, onOpenSubagent, onLoadEarlier, onRetryRecovery, onRecoveryNeeded, providerReady, readOnly, recoveryError, reasoningLevels, thread, }: {
+export declare function AgentThreadView({ client, commands, draftStorageKey, historyHasMore, historyLoadError, historyLoading, isRecovering, isReconnecting, locale, mailbox, mentions, models, onChange, onCancelRecovery, onEvent, onOpenDeliverable, onOpenSubagent, onLoadEarlier, onRetryRecovery, onRecoveryNeeded, providerReady, readOnly, recoveryError, reasoningLevels, thread, welcome, }: {
     readonly client?: AgentWorkspaceClientConfig;
     readonly commands: readonly AgentPromptMenuItem[];
     readonly draftStorageKey: string;
     readonly historyHasMore?: boolean;
+    readonly historyLoadError?: string;
     readonly historyLoading?: boolean;
     readonly isRecovering?: boolean;
     readonly isReconnecting?: boolean;
@@ -19,7 +20,7 @@ export declare function AgentThreadView({ client, commands, draftStorageKey, his
     readonly onEvent?: (event: SessionStreamEvent) => void;
     readonly onOpenDeliverable?: (deliverable: AgentSessionDeliverable) => void;
     readonly onOpenSubagent?: (sessionId: string) => void;
-    readonly onLoadEarlier?: () => void;
+    readonly onLoadEarlier?: (beforeInsert: () => void) => void | Promise<void>;
     readonly onRetryRecovery?: () => void;
     readonly onRecoveryNeeded: () => void;
     readonly providerReady: boolean;
@@ -27,6 +28,7 @@ export declare function AgentThreadView({ client, commands, draftStorageKey, his
     readonly recoveryError?: string;
     readonly reasoningLevels: readonly string[];
     readonly thread: AgentThread;
+    readonly welcome?: import("./contracts.js").AgentWorkspaceWelcome;
 }): import("react/jsx-runtime").JSX.Element;
 export declare function FollowUpQueue({ error, messages, onRemove, onRetry, turns, }: {
     readonly error?: string;

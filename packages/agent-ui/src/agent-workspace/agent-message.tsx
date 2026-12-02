@@ -22,6 +22,7 @@ import {
   LoaderCircleIcon,
   NetworkIcon,
   SearchIcon,
+  ShrinkIcon,
   TerminalIcon,
   FileSearchIcon,
   MessageCircleQuestionIcon,
@@ -71,11 +72,13 @@ import {
   QuestionnaireTitle,
 } from "../ui/questionnaire.js";
 import { cn } from "../utils.js";
-import type { AgentLocale } from "./i18n.js";
+import { messagesFor, type AgentLocale, type AgentMessages } from "./i18n.js";
+import type { ContextCompaction } from "./context-compaction.js";
 import type { AgentSessionDeliverable } from "./contracts.js";
 import { AgentToolRenderersContext, type AgentToolRenderers } from "./tool-renderers.js";
+import { AgentHostPresentationContext } from "./host-presentation.js";
 import { AgentSubagentsContext } from "./subagent-context.js";
-import { deliverableExpired, publicationVersionLabel } from "./session-deliverables.js";
+import { deliverableExpired, hostDeliverablesForMessage, publicationVersionLabel } from "./session-deliverables.js";
 import { AttachmentImagePreview } from "./attachment-preview.js";
 import {
   eventsForMessagePresentation,
@@ -144,6 +147,11 @@ export type AgentInputResponse = Answer;
 
 type EveFilePart = Extract<EveMessagePart, { type: "file" }>;
 const EMPTY_CLOSED_INPUT_REQUEST_IDS: ReadonlySet<string> = new Set();
+export const TurnDeliverablesContext = createContext<{
+  readonly renderer?: import("./contracts.js").AgentTurnDeliverableRenderer;
+  readonly onOpenHostDeliverable?: (deliverable: Extract<import("./contracts.js").AgentTurnDeliverable, { kind: "host" }>) => void;
+} | undefined>(undefined);
+
 const DeliverableOpenContext = createContext<((deliverable: AgentSessionDeliverable) => void) | undefined>(undefined);
 const InterruptedMessageContext = createContext<number | undefined>(undefined);
 
@@ -151,6 +159,7 @@ export function AgentMessage({
   assetUrl,
   canRespond,
   closedInputRequestIds = EMPTY_CLOSED_INPUT_REQUEST_IDS,
+  contextCompactions,
   events: sourceEvents,
   fallbackStartedAt,
   isStreaming: sourceStreaming,
@@ -160,12 +169,14 @@ export function AgentMessage({
   onOpenSubagent,
   onInputResponses,
   onCloseInputRequest = () => undefined,
+  sessionId,
   showCopyAction = true,
   toolRenderers,
 }: {
   readonly assetUrl?: (assetId: string) => string;
   readonly canRespond: boolean;
   readonly closedInputRequestIds?: ReadonlySet<string>;
+  readonly contextCompactions?: readonly ContextCompaction[];
   readonly events: readonly SessionStreamEvent[];
   readonly fallbackStartedAt?: number;
   readonly isStreaming: boolean;
@@ -175,6 +186,7 @@ export function AgentMessage({
   readonly onOpenSubagent?: (sessionId: string) => void;
   readonly onInputResponses: (responses: readonly AgentInputResponse[]) => void | Promise<void>;
   readonly onCloseInputRequest?: (requestId: string) => void;
+  readonly sessionId?: string;
   readonly showCopyAction?: boolean;
   readonly toolRenderers?: AgentToolRenderers;
 }) {
@@ -182,6 +194,7 @@ export function AgentMessage({
   const interrupted = isLocallyInterruptedMessage(message);
   const events = eventsForMessagePresentation(message, sourceEvents);
   const isStreaming = sourceStreaming && !interrupted;
+  const showThinking = isStreaming && !contextCompactions?.some(({ status }) => status === "running");
   const stoppedAt = interrupted ? Date.parse(events.at(-1)?.meta.at ?? "") || fallbackStartedAt || 0 : undefined;
   const displayMessage = assetUrl
     ? {
@@ -211,7 +224,20 @@ export function AgentMessage({
   const publishedDeliverables = task?.status === "completed"
     ? deliverablesForTurn(events, displayMessage.metadata?.turnId, new Set(displayMessage.parts.flatMap((part) => part.type === "tool" ? [part.callId] : [])))
     : [];
-  const directParts = !task && message.role === "assistant" && isStreaming && !failure &&
+  const turnId = displayMessage.metadata?.turnId;
+  const hostDeliverables = message.role === "assistant" && turnId
+    ? hostDeliverablesForMessage(displayMessage)
+    : [];
+  const turnDeliverables = [...publishedDeliverables, ...hostDeliverables];
+  const deliverablePresentation = useContext(TurnDeliverablesContext);
+  const DeliverableRenderer = deliverablePresentation?.renderer;
+  const openTurnDeliverable: import("./contracts.js").AgentTurnDeliverableRendererProps["onOpenDeliverable"] = (item) => {
+    const onOpen = item.kind === "host" ? deliverablePresentation?.onOpenHostDeliverable : undefined;
+    if (item.kind === "host" && onOpen) onOpen(item);
+    else if (item.kind !== "host" && onOpenDeliverable) onOpenDeliverable(item);
+    else window.open(item.url, "_blank", "noopener,noreferrer");
+  };
+  const directParts = !task && message.role === "assistant" && showThinking && !failure &&
     !displayMessage.parts.some((part) => part.type === "reasoning")
     ? [
         {
@@ -229,7 +255,7 @@ export function AgentMessage({
   const renderExecutionShell = showExecutionShell && (
     Boolean(task) || isStreaming || directParts.length > 0
   );
-  const processParts = isStreaming
+  const processParts = showThinking
     ? withThinkingPlaceholder({ ...displayMessage, parts: task?.processParts ?? directParts }, events)
     : task?.processParts ?? directParts;
 
@@ -243,74 +269,70 @@ export function AgentMessage({
     >
       <MessageContent className={message.role === "assistant" ? "w-full" : undefined}>
         {renderExecutionShell ? (
-          <>
-            <ExecutionGroup
-              collapseWhenSettled={Boolean(task && task.status === "completed" && (
-                task.finalPart?.text.trim() || hasLaterFinalDelivery(events, message.metadata?.turnId)
+          <ExecutionGroup
+            collapseWhenSettled={Boolean(task && task.status === "completed" && (
+              task.finalPart?.text.trim() || hasLaterFinalDelivery(events, message.metadata?.turnId)
+            ))}
+            fallbackStartedAt={fallbackStartedAt}
+            locale={locale}
+            hasExecutionGroup={Boolean(task?.showExecutionGroup)}
+            task={executionTask}
+          >
+            <div>
+              <ProcessParts
+                assetUrl={assetUrl}
+                canRespond={canRespond}
+                closedInputRequestIds={closedInputRequestIds}
+                events={events}
+                inActiveExecution={executionTask.status === "running" || executionTask.status === "waiting"}
+                locale={locale}
+                onInputResponses={onInputResponses}
+                onCloseInputRequest={onCloseInputRequest}
+                onOpenSubagent={onOpenSubagent}
+                parts={processParts}
+                turnId={message.metadata?.turnId}
+              />
+              {task?.proxiedInputParts.map((part) => (
+                <div className="space-y-2" key={`proxied-input:${part.callId}`}>
+                  <p className="text-xs font-medium text-amber-700 dark:text-amber-300">
+                    {localize(locale, "A delegated task needs your approval", "子代理任务需要你的批准")}
+                  </p>
+                  <AgentMessagePart
+                    assetUrl={assetUrl}
+                    canRespond={canRespond}
+                    closedInputRequestIds={closedInputRequestIds}
+                    events={events}
+                    inActiveExecution
+                    locale={locale}
+                    onInputResponses={onInputResponses}
+                    onCloseInputRequest={onCloseInputRequest}
+                    onOpenSubagent={onOpenSubagent}
+                    part={part}
+                    turnId={message.metadata?.turnId}
+                  />
+                </div>
               ))}
-              fallbackStartedAt={fallbackStartedAt}
-              locale={locale}
-              hasExecutionGroup={Boolean(task?.showExecutionGroup)}
-              task={executionTask}
-            >
-              <div>
-                <ProcessParts
-                  assetUrl={assetUrl}
-                  canRespond={canRespond}
-                  closedInputRequestIds={closedInputRequestIds}
-                  events={events}
-                  inActiveExecution={executionTask.status === "running" || executionTask.status === "waiting"}
-                  locale={locale}
-                  onInputResponses={onInputResponses}
-                  onCloseInputRequest={onCloseInputRequest}
-                  onOpenSubagent={onOpenSubagent}
-                  parts={processParts}
-                  turnId={message.metadata?.turnId}
-                />
-                {task?.proxiedInputParts.map((part) => (
-                  <div className="space-y-2" key={`proxied-input:${part.callId}`}>
-                    <p className="text-xs font-medium text-amber-700 dark:text-amber-300">
-                      {localize(locale, "A delegated task needs your approval", "子代理任务需要你的批准")}
-                    </p>
-                    <AgentMessagePart
-                      assetUrl={assetUrl}
-                      canRespond={canRespond}
-                      closedInputRequestIds={closedInputRequestIds}
-                      events={events}
-                      inActiveExecution
-                      locale={locale}
-                      onInputResponses={onInputResponses}
-                      onCloseInputRequest={onCloseInputRequest}
-                      onOpenSubagent={onOpenSubagent}
-                      part={part}
-                      turnId={message.metadata?.turnId}
-                    />
-                  </div>
-                ))}
-              </div>
-            </ExecutionGroup>
-            {task?.finalPart ? (
-              <div className={task.showExecutionGroup ? "pt-2" : undefined}>
-                <AgentMessagePart
-                  assetUrl={assetUrl}
-                  canRespond={canRespond}
-                  events={events}
-                  inActiveExecution={false}
-                  locale={locale}
-                  onInputResponses={onInputResponses}
-                  onCloseInputRequest={onCloseInputRequest}
-                  onOpenSubagent={onOpenSubagent}
-                  part={task.finalPart}
-                  turnId={message.metadata?.turnId}
-                />
-              </div>
-            ) : null}
-            {task && publishedDeliverables.length > 0 ? (
-              <div className="space-y-2 pt-3" data-turn-deliverables>
-                {publishedDeliverables.map((deliverable) => <PublishedDeliverableCard deliverable={deliverable} key={`${deliverable.kind}:${deliverable.id}`} locale={locale} />)}
-              </div>
-            ) : null}
-          </>
+            </div>
+          </ExecutionGroup>
+        ) : null}
+        <ContextCompactionNotices messages={messagesFor(locale)} notices={contextCompactions} />
+        {renderExecutionShell ? (
+          task?.finalPart ? (
+            <div className={task.showExecutionGroup ? "pt-2" : undefined}>
+              <AgentMessagePart
+                assetUrl={assetUrl}
+                canRespond={canRespond}
+                events={events}
+                inActiveExecution={false}
+                locale={locale}
+                onInputResponses={onInputResponses}
+                onCloseInputRequest={onCloseInputRequest}
+                onOpenSubagent={onOpenSubagent}
+                part={task.finalPart}
+                turnId={message.metadata?.turnId}
+              />
+            </div>
+          ) : null
         ) : directParts.map((part, index) => (
           <AgentMessagePart
             assetUrl={assetUrl}
@@ -326,6 +348,21 @@ export function AgentMessage({
             turnId={message.metadata?.turnId}
           />
         ))}
+        {turnDeliverables.length > 0 ? (
+          <div className="space-y-2 pt-3" data-turn-deliverables>
+            {DeliverableRenderer && sessionId && turnId ? (
+              <DeliverableRenderer sessionId={sessionId} turnId={turnId} deliverables={turnDeliverables} onOpenDeliverable={openTurnDeliverable} />
+            ) : turnDeliverables.map((deliverable) => deliverable.kind === "host" ? (
+              <ArtifactCard
+                key={JSON.stringify(["host", deliverable.id, deliverable.version])}
+                aria-label={`${localize(locale, "Open", "打开")} ${deliverable.title}`}
+                meta={[publicationVersionLabel(deliverable.version), deliverable.mediaType].filter(Boolean).join(" · ")}
+                onClick={() => openTurnDeliverable(deliverable)}
+                title={deliverable.title}
+              />
+            ) : <PublishedDeliverableCard deliverable={deliverable} key={`${deliverable.kind}:${deliverable.id}`} locale={locale} />)}
+          </div>
+        ) : null}
         {failure && !hasFailureStepAnchor ? <TurnFailure events={events} failure={failure} locale={locale} turnId={message.metadata?.turnId} /> : null}
       </MessageContent>
       {showCopyAction && message.role === "assistant" && responseText && !isStreaming ? (
@@ -622,7 +659,7 @@ function ToolPart(props: React.ComponentProps<typeof DefaultToolPart>) {
   const Renderer = renderers && Object.hasOwn(renderers, props.part.name)
     ? renderers[props.part.name] : undefined;
   const defaultContent = <DefaultToolPart {...props} />;
-  if (!Renderer) return defaultContent;
+  if (!Renderer || deferredToolOutputEventId(props.part) !== undefined) return defaultContent;
   return <Renderer
     assetUrl={props.assetUrl}
     canRespond={props.canRespond}
@@ -698,7 +735,7 @@ function DefaultToolPart({
         <ChevronDownIcon className="size-3.5 shrink-0 -rotate-90 transition-transform group-data-[state=open]/trigger:rotate-0" />
       </CollapsibleTrigger>
       <ToolFallbackContent>
-        <KnownToolContent assetUrl={assetUrl} events={events} locale={locale} onOpenSubagent={onOpenSubagent} part={part} />
+        <HistoryToolContent assetUrl={assetUrl} events={events} locale={locale} onOpenSubagent={onOpenSubagent} part={part} />
         {part.error?.message ? (
           <p className={cn("whitespace-pre-wrap text-xs", interrupted ? "text-muted-foreground" : "text-destructive")}>
             {interrupted
@@ -709,6 +746,41 @@ function DefaultToolPart({
       </ToolFallbackContent>
     </ToolFallbackRoot>
   );
+}
+
+function deferredToolOutputEventId(part: EveToolPart): string | undefined {
+  const reference = "output" in part ? asRecord(part.output) : undefined;
+  const eventId = reference?.__openAgentDeferredToolOutput;
+  return typeof eventId === "string" && reference?.callId === part.callId ? eventId : undefined;
+}
+
+function HistoryToolContent(props: React.ComponentProps<typeof KnownToolContent>) {
+  const { loadToolOutput } = useContext(AgentHostPresentationContext);
+  const eventId = deferredToolOutputEventId(props.part);
+  const callId = props.part.callId;
+  const [attempt, setAttempt] = useState(0);
+  const [result, setResult] = useState<{ output: unknown } | { failed: true }>();
+  useEffect(() => {
+    if (!loadToolOutput || eventId === undefined) return;
+    const controller = new AbortController();
+    setResult(undefined);
+    void loadToolOutput(eventId, callId, controller.signal).then(
+      (detail) => { if (!controller.signal.aborted) setResult(detail); },
+      () => { if (!controller.signal.aborted) setResult({ failed: true }); },
+    );
+    return () => controller.abort();
+  }, [attempt, callId, eventId, loadToolOutput]);
+  if (eventId === undefined) return <KnownToolContent {...props} />;
+  if (!loadToolOutput || result && "failed" in result) return (
+    <div role="alert" className="flex flex-wrap items-center gap-2 text-muted-foreground">
+      {localize(props.locale, "Could not load the tool result.", "无法加载工具结果。")}
+      {loadToolOutput ? <Button type="button" size="sm" variant="outline" onClick={() => setAttempt(attempt + 1)}>
+        {localize(props.locale, "Retry", "重试")}
+      </Button> : null}
+    </div>
+  );
+  if (!result) return <p role="status" className="text-muted-foreground">{localize(props.locale, "Loading result…", "正在加载结果…")}</p>;
+  return <KnownToolContent {...props} part={{ ...props.part, output: result.output } as EveToolPart} />;
 }
 
 function KnownToolContent({
@@ -1610,7 +1682,7 @@ function publishedDeliverable(
 }
 
 function deliverablesForTurn(events: readonly SessionStreamEvent[], turnId: string | undefined, callIds: ReadonlySet<string>): readonly AgentSessionDeliverable[] {
-  if (!turnId) return [];
+  if (!turnId || !callIds.size) return [];
   const deliverables = new Map<string, AgentSessionDeliverable>();
   for (const event of events) {
     if (event.type !== "call.settled" || eventTurnId(event) !== turnId || event.data.outcome !== "completed" || !callIds.has(event.data.callId)) continue;
@@ -2419,7 +2491,8 @@ function TurnFailure({ events, failure, locale, turnId }: {
   // A turn-level failure has no step anchor in older checkpoints. Only show a
   // retry row when Eve actually persisted retry events; a retryable-looking
   // error by itself is not evidence that a retry occurred.
-  const latestRetryEvent = events.findLast((event) => event.type === "model.retried" && eventTurnId(event) === turnId);
+  const latestRetryEvent = classifyAgentFailure(failure) === "input-budget" ? undefined
+    : events.findLast((event) => event.type === "model.retried" && eventTurnId(event) === turnId);
   if (latestRetryEvent?.type === "model.retried") {
     const data = latestRetryEvent.data;
     return (
@@ -2449,6 +2522,7 @@ function TurnFailure({ events, failure, locale, turnId }: {
 
 function failureTitle(locale: AgentLocale, failure: { readonly code: string; readonly message: string }): string {
   switch (classifyAgentFailure(failure)) {
+    case "input-budget": return localize(locale, "Input budget reached", "已达累计输入上限");
     case "network": return localize(locale, "Network error", "网络错误");
     case "timeout": return localize(locale, "Request timed out", "请求超时");
     case "provider": return localize(locale, "Model request failed", "模型请求失败");
@@ -2460,6 +2534,7 @@ function failureSummary(locale: AgentLocale, failure: AgentTurnFailure): string 
   const statusCode = failure.statusCode;
   const status = statusCode === undefined ? "" : ` (HTTP ${statusCode})`;
   switch (classifyAgentFailure(failure)) {
+    case "input-budget": return localize(locale, "This turn stopped after reaching the host's cumulative model input limit.", "模型累计输入用量已达到宿主设置的上限，本轮执行已停止。");
     case "network": return localize(locale, `The connection failed${status}.`, `连接失败${status}。`);
     case "timeout": return localize(locale, `The request timed out${status}.`, `请求超时${status}。`);
     case "provider": return localize(locale, `The model request could not be completed${status}.`, `模型请求未完成${status}。`);
@@ -2469,6 +2544,27 @@ function failureSummary(locale: AgentLocale, failure: AgentTurnFailure): string 
 
 function retryTitle(locale: AgentLocale, failure: { readonly code: string; readonly message: string } | undefined): string {
   return localize(locale, "Retrying", "正在重试");
+}
+
+export function ContextCompactionNotices({ messages, notices }: {
+  readonly messages: AgentMessages;
+  readonly notices?: readonly ContextCompaction[];
+}) {
+  return notices?.map(({ id, status }) => (
+    <div
+      className="flex min-h-6 items-center gap-2 text-xs text-muted-foreground"
+      data-agent-context-compaction={status}
+      key={id}
+      role="status"
+    >
+      {status === "running" ? (
+        <LoaderCircleIcon aria-hidden="true" className="size-3.5 shrink-0 motion-safe:animate-spin" />
+      ) : (
+        <ShrinkIcon aria-hidden="true" className="size-3.5 shrink-0" />
+      )}
+      {messages.contextCompaction[status]}
+    </div>
+  ));
 }
 
 function localize(locale: AgentLocale, english: string, chinese: string): string {

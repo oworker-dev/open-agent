@@ -1,5 +1,7 @@
 # Muses approval recovery after Eve 0.85
 
+> 历史与专题资料：本文保留实现背景和当时证据，可能包含旧版本行为。当前使用方式见[开发者文档](public/index.md)，维护与发布见[内部手册](internal/index.md)，当前任务状态见 APCC。
+
 The Muses host reproduced an approval that returned HTTP 202 but never wrote
 to its creative canvas. The original synthetic session was
 `wrun_01M68VPQFZWG6HW5EM50NY06HX`.

@@ -22,12 +22,26 @@ export type StoredThread<TThread = unknown> = {
  * retention limit and not the Eve runtime cursor. */
 export type StoredThreadWindow<TThread = unknown> = StoredThread<TThread> & {
   readonly window: {
+    readonly compacted?: boolean;
     readonly endIndex: number;
     readonly hasMoreBefore: boolean;
     readonly startIndex: number;
     readonly total: number;
   };
 };
+
+export type ThreadWindowOptions = {
+  readonly before?: number;
+  readonly compact?: boolean;
+  readonly limit?: number;
+  readonly bounded?: boolean;
+  readonly inlineToolOutputs?: readonly string[];
+};
+
+type IndexedHistoryEvent = readonly [index: number, event: Record<string, unknown>];
+const HISTORY_WINDOW_BYTES = 112 * 1024;
+const EAGER_TOOL_OUTPUT_BYTES = 8 * 1024;
+const DEFERRED_TOOL_DETAIL = "__openAgentDeferredToolOutput";
 
 export type ThreadCollectionWriteResult<TCollection> =
   | { readonly record: StoredThreadCollection<TCollection>; readonly status: "saved" }
@@ -94,8 +108,12 @@ export interface AgentThreadCollectionStore<TCollection = unknown> {
     principalId: string,
     storageKey: string,
     threadId: string,
-    options?: { readonly before?: number; readonly limit?: number },
+    options?: ThreadWindowOptions,
   ): Promise<StoredThreadWindow | undefined>;
+  loadToolOutput?(
+    tenantId: string, principalId: string, storageKey: string, threadId: string,
+    eventId: string, callId: string,
+  ): Promise<{ readonly output: unknown } | undefined>;
   /** Applies normal append-only stream checkpoints without loading history. */
   patch?(
     tenantId: string,
@@ -216,7 +234,7 @@ function postgresThreadCollectionStore<TCollection>(
     principalId: string,
     storageKey: string,
     threadId: string,
-    options: { readonly before?: number; readonly limit?: number } = {},
+    options: ThreadWindowOptions = {},
   ): Promise<StoredThreadWindow | undefined> => {
     assertScope(tenantId, principalId, storageKey);
     assertText(threadId, "threadId", 200);
@@ -224,16 +242,20 @@ function postgresThreadCollectionStore<TCollection>(
     const before = options.before === undefined
       ? undefined
       : boundedWindowInteger(options.before, 0, 0, Number.MAX_SAFE_INTEGER, "before");
+    const preserveTurn = options.compact && (options.bounded || before === undefined);
     // The bounds are computed in the same SQL snapshot as the selected rows.
     // This keeps pagination monotonic when a live turn appends events between
     // requests and avoids jsonb_agg over the whole transcript.
     const result = await pool.query<{
+      compacted?: boolean;
       end_index: string;
-      has_more_before: boolean;
       revision: string;
       start_index: string;
       thread: unknown;
       total: string;
+      history_events: IndexedHistoryEvent[];
+      history_admissions?: IndexedHistoryEvent[] | null;
+      required_turn_index?: string | null;
     }>(
       `with target as (
        select
@@ -254,54 +276,87 @@ function postgresThreadCollectionStore<TCollection>(
             where tenant_id = $1 and principal_id = $2 and storage_key = $3 and thread_id = $4
          ), jsonb_array_length(coalesce(target.legacy_events, '[]'::jsonb)), 0)::text as total
            from target
-       ), bounds as (
+       )${options.compact ? `, ${compactTranscriptWindowSql(eventTable)}` : ""}, bounds as (
          select
            total,
            least(total::bigint, coalesce($5::bigint, total::bigint)) as end_index,
            greatest(0::bigint, least(total::bigint, coalesce($5::bigint, total::bigint)) - $6::bigint) as start_index
            from counts
-       )
+       ), page_tail as (
+         ${options.compact ? `
+         select candidate.event_index, entry.event
+           from compact_events candidate
+           join ${eventTable} entry on entry.event_index = candidate.event_index
+            and entry.tenant_id = $1 and entry.principal_id = $2 and entry.storage_key = $3 and entry.thread_id = $4,
+                bounds, compact_coverage
+          where compact_coverage.valid and candidate.event_index < bounds.end_index
+          order by candidate.event_index desc
+          limit $6
+         ` : `
+         select entry.event_index, entry.event
+           from ${eventTable} entry, bounds
+          where entry.tenant_id = $1 and entry.principal_id = $2
+            and entry.storage_key = $3 and entry.thread_id = $4
+            and entry.event_index >= bounds.start_index and entry.event_index < bounds.end_index
+          order by entry.event_index asc
+          limit $6
+         `}
+       ), tail_bounds as (
+         select bounds.total, bounds.end_index,
+           ${options.compact ? `case when compact_coverage.valid
+             then case when (select count(*) from page_tail) >= $6
+                       then (select min(event_index) from page_tail) else 0 end
+             else bounds.start_index end` : "bounds.start_index"} as start_index
+           ${options.compact ? ", compact_coverage.valid as compacted" : ""}
+           from bounds ${options.compact ? "cross join compact_coverage" : ""}
+       )${preserveTurn ? `, ${turnHistoryWindowSql(eventTable)}` : ""}
        select
-         target.metadata || jsonb_build_object(
-           'events', coalesce((
-             select jsonb_agg(windowed.event order by windowed.event_index asc)
-               from (
-                 select entry.event_index, entry.event
-                   from ${eventTable} entry, bounds
-                  where entry.tenant_id = $1
-                    and entry.principal_id = $2
-                    and entry.storage_key = $3
-                    and entry.thread_id = $4
-                    and entry.event_index >= bounds.start_index
-                    and entry.event_index < bounds.end_index
-                  order by entry.event_index asc
-                  limit $6
-               ) as windowed
-           ), coalesce((
-             select jsonb_agg(legacy.value order by legacy.ordinality)
-               from target, bounds,
-                    jsonb_array_elements(coalesce(target.legacy_events, '[]'::jsonb)) with ordinality as legacy(value, ordinality)
+         target.metadata as thread,
+         coalesce((
+             select jsonb_agg(jsonb_build_array(windowed.event_index, windowed.event) order by windowed.event_index asc)
+               from ${preserveTurn ? "turn_page" : "page_tail"} as windowed
+           ), ${options.compact && !preserveTurn ? `(
+             select jsonb_agg(jsonb_build_array(entry.event_index, entry.event) order by entry.event_index)
+               from ${eventTable} entry
+              where not bounds.compacted
+                and entry.tenant_id = $1 and entry.principal_id = $2
+                and entry.storage_key = $3 and entry.thread_id = $4
+                and entry.event_index >= bounds.start_index and entry.event_index < bounds.end_index
+           ), ` : ""}coalesce((
+             select jsonb_agg(jsonb_build_array(legacy.ordinality - 1, legacy.value) order by legacy.ordinality)
+               from jsonb_array_elements(coalesce(target.legacy_events, '[]'::jsonb)) with ordinality as legacy(value, ordinality)
               where legacy.ordinality > bounds.start_index
                 and legacy.ordinality <= bounds.end_index
-           ), '[]'::jsonb))
-         ) as thread,
+                ${options.compact ? "and not bounds.compacted" : ""}
+           ), '[]'::jsonb)) as history_events,
          target.revision,
          bounds.total,
          bounds.start_index,
-         bounds.end_index,
-         (bounds.start_index > 0) as has_more_before
-         from target cross join bounds`,
+         bounds.end_index
+         ${options.compact ? ", bounds.compacted" : ""}
+         ${preserveTurn ? `, bounds.required_turn_index::text,
+           (select jsonb_agg(jsonb_build_array(entry.event_index, entry.event) order by entry.event_index)
+              from prefix_admissions entry) as history_admissions` : ""}
+         from target cross join ${preserveTurn ? "turn_bounds" : "tail_bounds"} bounds`,
       [tenantId, principalId, storageKey, threadId, before ?? null, limit],
     );
     const row = result.rows[0];
     if (!row) return undefined;
     const total = parseRevision(row.total);
-    const startIndex = parseRevision(row.start_index);
+    const initialStart = parseRevision(row.start_index);
     const endIndex = parseRevision(row.end_index);
+    const metadata = isRecordValue(row.thread) ? row.thread : {};
+    const { events, startIndex } = preserveTurn && options.bounded
+      ? boundHistoryPage(row.history_events, metadata, initialStart,
+        row.required_turn_index == null ? undefined : parseRevision(row.required_turn_index), options.inlineToolOutputs)
+      : { events: row.history_events.map(([, event]) => event), startIndex: initialStart };
+    const history = preserveTurn
+      ? includeHistoryAdmissions(events, row.history_admissions ?? [], row.history_events, startIndex)
+      : events;
     return {
-      thread: row.thread,
+      thread: { ...metadata, events: history },
       revision: parseRevision(row.revision),
-      window: { endIndex, hasMoreBefore: row.has_more_before === true, startIndex, total },
+      window: { ...(options.compact ? { compacted: row.compacted === true } : {}), endIndex, hasMoreBefore: startIndex > 0, startIndex, total },
     };
   };
 
@@ -321,6 +376,17 @@ function postgresThreadCollectionStore<TCollection>(
     loadIndex,
     loadThread,
     loadThreadWindow,
+    async loadToolOutput(tenantId, principalId, storageKey, threadId, eventId, callId) {
+      assertScope(tenantId, principalId, storageKey);
+      const result = await pool.query<{ output: unknown }>(
+        `select event #> '{data,output}' as output from ${eventTable}
+          where tenant_id = $1 and principal_id = $2 and storage_key = $3 and thread_id = $4
+            and event_id = $5 and event->>'type' = 'call.settled'
+            and event #>> '{data,callId}' = $6 and (event->'data') ? 'output'`,
+        [tenantId, principalId, storageKey, threadId, eventId, callId],
+      );
+      return result.rows[0];
+    },
     async patch(tenantId, principalId, storageKey, expectedRevision, input) {
       assertScope(tenantId, principalId, storageKey);
       assertRevision(expectedRevision);
@@ -579,6 +645,211 @@ function postgresThreadCollectionStore<TCollection>(
       return { currentRevision: current?.revision ?? 0, status: "conflict" };
     },
   };
+}
+
+/** Keep the first delta (display order and start time) and the final fact
+ * for completed parts and validated calls. The raw log remains the cursor
+ * space for pagination, including when a later page contains the final fact. */
+function compactTranscriptWindowSql(eventTable: string): string {
+  return `
+    source_events as materialized (
+      select event_index, event->>'type' as type,
+        case when event->>'type' in ('delivery.admitted', 'delivery.consumed')
+          then event #>> '{data,deliveryId}' end as delivery_id,
+        case when event->>'type' = 'turn.started' then event #>> '{data,turnId}'
+             when event->>'type' = 'context.settled' and event #>> '{data,outcome}' = 'completed'
+             then event #>> '{data,selects,turnId}' end as turn_id,
+        event->>'type' = 'context.settled' and event #>> '{data,outcome}' = 'completed'
+          and (event->'data') ? 'selects' as selects_turn,
+        case jsonb_typeof(event #> '{meta,position,line}')
+          when 'number' then (event #>> '{meta,position,line}')::numeric end as line,
+        case jsonb_typeof(event #> '{meta,position,index}')
+          when 'number' then (event #>> '{meta,position,index}')::numeric end as fact,
+        case jsonb_typeof(event #> '{meta,next}')
+          when 'number' then (event #>> '{meta,next}')::numeric end as next_line,
+        event #>> '{meta,endOfLine}' is distinct from 'false' as complete,
+        case event->>'type'
+          when 'content.delta' then 'part:' || (event #>> '{data,partId}')
+          when 'content.completed' then 'part:' || (event #>> '{data,partId}')
+          when 'call.input' then 'call:' || (event #>> '{data,callId}')
+          when 'call.requested' then 'call:' || (event #>> '{data,callId}')
+        end as part_key,
+        case event->>'type'
+          when 'content.completed' then jsonb_typeof(event #> '{data,value}') = 'string'
+          when 'call.requested' then (event->'data') ? 'input'
+        end as has_final_value
+      from ${eventTable}
+      where tenant_id = $1 and principal_id = $2 and storage_key = $3 and thread_id = $4
+    ), source_positions as (
+      select event_index, type, line, fact, next_line, complete,
+        lag(event_index) over source_order as previous_index,
+        lag(line) over source_order as previous_line,
+        lag(next_line) over source_order as previous_next_line,
+        lag(fact) over source_order as previous_fact,
+        lag(complete) over source_order as previous_complete
+      from source_events
+      window source_order as (order by event_index)
+    ), compact_coverage as (
+      select coalesce(bool_and((line >= 0 and line = trunc(line)
+        and fact >= 0 and fact = trunc(fact)
+        and (next_line is null or (complete and next_line > line and next_line = trunc(next_line)))
+        and case
+        when event_index = 0 then type = 'session.started' and line = 0 and fact = 0
+        else event_index = previous_index + 1 and case
+          when previous_complete then line = coalesce(previous_next_line, previous_line + 1) and fact = 0
+          else line = previous_line and fact = previous_fact + 1
+        end
+      end) is true), false) as valid
+      from source_positions
+    ), completed_parts as (
+      select part_key, min(event_index) filter (where type in ('content.delta', 'call.input')) as first_delta,
+        max(event_index) filter (where has_final_value) as final_event
+      from source_events
+      where part_key is not null
+      group by part_key
+    ), compact_events as materialized (
+      select entry.event_index
+      from source_events entry left join completed_parts part using (part_key)
+      where entry.type not in ('content.delta', 'call.input') or part.final_event is null
+        or not entry.complete or entry.fact <> 0
+        or entry.event_index = part.first_delta or entry.event_index >= part.final_event
+    )`;
+}
+
+// Coverage determines whether deltas can be elided. The display boundary must
+// still work for a saved transcript with an unrelated gap in its source lines.
+function turnHistoryWindowSql(eventTable: string): string {
+  return `
+    selected_turn as (
+      select entry.turn_id
+        from source_events entry, tail_bounds bounds
+       where entry.event_index < bounds.end_index
+         and (entry.type = 'turn.started' or entry.selects_turn)
+       order by entry.event_index desc limit 1
+    ), required_turn as (
+      select entry.event_index, entry.line
+        from source_events entry join selected_turn selected using (turn_id), tail_bounds bounds
+       where entry.type = 'turn.started' and entry.event_index < bounds.end_index
+       order by entry.event_index desc limit 1
+    ), turn_bounds as (
+      select bounds.total, bounds.end_index, bounds.compacted,
+             required.event_index as required_turn_index,
+             least(bounds.start_index, required.event_index, first_fact.event_index) as start_index
+        from tail_bounds bounds left join required_turn required on true
+        left join lateral (
+          select min(event_index) as event_index from source_events where line = required.line
+        ) first_fact on true
+    ), turn_page as (
+      select entry.event_index, entry.event
+        from ${eventTable} entry cross join turn_bounds bounds
+       where entry.tenant_id = $1 and entry.principal_id = $2 and entry.storage_key = $3 and entry.thread_id = $4
+         and entry.event_index >= bounds.start_index and entry.event_index < bounds.end_index
+         and (not bounds.compacted or entry.event_index in (select event_index from compact_events))
+    ), admission_lines as materialized (
+      select distinct admitted.line
+        from turn_bounds bounds
+        join source_events consumed on consumed.type = 'delivery.consumed'
+         and consumed.event_index >= bounds.start_index and consumed.event_index < bounds.end_index
+        join source_events admitted on admitted.type = 'delivery.admitted'
+         and admitted.delivery_id = consumed.delivery_id and admitted.event_index < bounds.start_index
+    ), prefix_admissions as (
+      select entry.event_index, entry.event
+        from admission_lines admitted join source_events source using (line)
+        join ${eventTable} entry using (event_index), turn_bounds bounds
+       where entry.tenant_id = $1 and entry.principal_id = $2 and entry.storage_key = $3 and entry.thread_id = $4
+         and entry.event_index < bounds.start_index
+    )
+  `;
+}
+
+// Page at turn boundaries so a settled turn's user/reply facts are restored
+// together. A single turn with large user/assistant text may exceed the target.
+function boundHistoryPage(
+  indexed: readonly IndexedHistoryEvent[],
+  metadata: Record<string, unknown>,
+  initialStart: number,
+  requiredTurnIndex?: number,
+  inlineToolOutputs: readonly string[] = [],
+) {
+  const toolNames = new Map<string, string>();
+  const openInteractions = new Map<string, number>();
+  const starts: number[] = [];
+  let requiredStart: number | undefined;
+  let sourceLine: number | undefined;
+  let lineStart = 0;
+  const events = indexed.map(([index, event], offset) => {
+    const data = isRecordValue(event.data) ? event.data : {};
+    const line = isThreadEvent(event) ? event.meta.position.line : undefined;
+    if (line === undefined || line !== sourceLine) lineStart = offset;
+    sourceLine = line;
+    if (event.type === "turn.started") {
+      starts.push(lineStart);
+      if (index === requiredTurnIndex) requiredStart = lineStart;
+    }
+    if (event.type === "interaction.opened" && typeof data.interactionId === "string") {
+      openInteractions.set(data.interactionId, offset);
+    }
+    if (event.type === "interaction.settled" && typeof data.interactionId === "string") openInteractions.delete(data.interactionId);
+    if (event.type === "call.requested" && typeof data.callId === "string" && isRecordValue(data.capability)) {
+      if (typeof data.capability.name === "string") toolNames.set(data.callId, data.capability.name);
+    }
+    if (event.type !== "call.settled" || typeof data.callId !== "string" || data.output === undefined) return event;
+    // These built-ins keep their identity and summary in the request facts.
+    // Host tool results, published media/deliverables and approvals stay inline.
+    const toolName = toolNames.get(data.callId);
+    if (!toolName || !LAZY_HISTORY_TOOLS.has(toolName) || inlineToolOutputs.includes(toolName) ||
+        jsonBytes(data.output) <= EAGER_TOOL_OUTPUT_BYTES || !isThreadEvent(event)) return event;
+    return { ...event, data: { ...data, output: { [DEFERRED_TOOL_DETAIL]: eventIdentity(event), callId: data.callId } } };
+  });
+  let bytes = jsonBytes(metadata) + 180;
+  requiredStart ??= starts.at(-1) ?? 0;
+  for (const offset of openInteractions.values()) {
+    requiredStart = Math.min(requiredStart, starts.findLast((start) => start <= offset) ?? 0);
+  }
+  for (let offset = events.length - 1; offset >= 0; offset--) {
+    bytes += jsonBytes(events[offset]) + 1;
+    if (bytes > HISTORY_WINDOW_BYTES) {
+      const start = starts.find((candidate) => candidate > offset) ?? requiredStart;
+      const selected = Math.min(start, requiredStart);
+      if (selected > 0) return { events: events.slice(selected), startIndex: indexed[selected]![0] };
+      break;
+    }
+  }
+  const firstTurn = starts[0];
+  return initialStart > 0 && firstTurn !== undefined && firstTurn > 0
+    ? { events: events.slice(firstTurn), startIndex: indexed[firstTurn]![0] }
+    : { events, startIndex: initialStart };
+}
+
+// Eve only renders a consumed delivery if its admission was observed. A
+// queued message can have been admitted long before the turn it starts. Keep
+// the original facts and positions, without paging through the intervening
+// older turn. The raw cursor remains the boundary of the contiguous range.
+function includeHistoryAdmissions(
+  events: readonly Record<string, unknown>[],
+  prefix: readonly IndexedHistoryEvent[],
+  indexed: readonly IndexedHistoryEvent[],
+  startIndex: number,
+) {
+  const earlier = [...prefix, ...indexed.filter(([index]) => index < startIndex)];
+  if (earlier.length === 0) return events;
+  const consumed = new Set(events.flatMap((event) =>
+    event.type === "delivery.consumed" && isRecordValue(event.data) ? [event.data.deliveryId] : [],
+  ));
+  const admissionLines = new Set(earlier.flatMap(([, event]) =>
+    isThreadEvent(event) && event.type === "delivery.admitted" && consumed.has(event.data.deliveryId)
+      ? [event.meta.position.line] : [],
+  ));
+  return [
+    ...earlier.flatMap(([, event]) => isThreadEvent(event) && admissionLines.has(event.meta.position.line) ? [event] : []),
+    ...events,
+  ];
+}
+
+const LAZY_HISTORY_TOOLS = new Set(["bash", "grep", "glob", "read_file", "write_file", "apply_patch", "web_fetch"]);
+
+function jsonBytes(value: unknown): number {
+  return Buffer.byteLength(JSON.stringify(value));
 }
 
 export function normalizeJsonbValue<T>(value: T): T {
@@ -912,6 +1183,10 @@ async function insertThreadEvents(
 ): Promise<void> {
   if (entries.length === 0) return;
   const records = entries.map(({ event, eventIndex }) => {
+    if (event.type === "call.settled" && isRecordValue(event.data) && isRecordValue(event.data.output) &&
+        typeof event.data.output[DEFERRED_TOOL_DETAIL] === "string") {
+      throw new UnsafeThreadTranscriptReplacementError("A deferred tool result cannot be written as a transcript event.");
+    }
     const eventId = threadEventIdentity(event);
     return {
       event: normalizeJsonbValue(event),

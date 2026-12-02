@@ -49,6 +49,14 @@ export function assertBuiltEveWorkflowWorld(
   }
 }
 
+export function assertBuiltEveSandbox(preparedArtifacts, providerName) {
+  const entries = preparedArtifacts?.entries;
+  if (Array.isArray(entries) && entries.some((entry) =>
+    entry?.nodeId === "__root__" && entry.providerName === providerName && entry.artifact,
+  )) return;
+  throw new Error(`The compiled Eve agent is missing the prepared root sandbox for ${providerName}. Run eve build with sandbox preparation enabled.`);
+}
+
 export function productionPreviewExitCode(outcome, shutdownRequested) {
   if (shutdownRequested) return 0;
   if (typeof outcome?.code === "number" && outcome.code !== 0) return outcome.code;

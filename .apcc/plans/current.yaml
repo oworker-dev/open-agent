@@ -1,0 +1,52 @@
+endGoalRef: end-goal-project
+items:
+  - id: docs-audit
+    name: 文档契约盘点
+    summary: 审计公开 API、SDK、配置、能力和现有文档，确定当前版本与工作区差异。
+    parentPlanId: null
+    versionRef: null
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-11-16T20:03:00.685Z
+    updatedAt: 2026-11-16T20:03:00.685Z
+  - id: docs-public
+    name: 宿主开发者文档
+    summary: 交付快速上手、智能体构建、四种集成路径、API/类型/配置参考与部署排障。
+    parentPlanId: null
+    versionRef: null
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-11-16T20:03:00.685Z
+    updatedAt: 2026-11-16T20:03:00.685Z
+  - id: docs-maintainer
+    name: 维护者文档与持续治理
+    summary: 建立架构约束、开发验证、运维发布、文档生成与 APCC 维护流程。
+    parentPlanId: null
+    versionRef: null
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-11-16T20:03:00.685Z
+    updatedAt: 2026-11-16T20:03:00.685Z
+  - id: maintenance-followups
+    name: 文档盘点后的维护待办
+    summary: 按授权逐项处理文档盘点发现的维护问题；Session steer 契约修复已完成，既有依赖审计另行评估。
+    parentPlanId: null
+    versionRef: null
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-11-16T20:43:56.155Z
+    updatedAt: 2026-11-16T21:04:58.586Z
+  - id: host-integration
+    name: 宿主知识与嵌入能力落地
+    summary: 标准 Skill 外部文件引用与授权准备，通用嵌入 UI 配置，生命周期健壮性和正式交付文档。
+    parentPlanId: null
+    versionRef: null
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-11-16T22:40:43.458Z
+    updatedAt: 2026-11-16T22:40:43.458Z

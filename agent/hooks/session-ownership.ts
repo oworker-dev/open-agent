@@ -2,6 +2,7 @@ import { defineHook } from "eve/hooks";
 import { sessionOwnerFromAuth } from "../lib/session-ownership-auth";
 import { createPostgresSessionOwnershipStoreFromEnvironment } from "../../server/data/session-ownership-store";
 import { imageRootSession } from "../lib/image-input.ts";
+import { runtimeConfigReference } from "../../server/data/runtime-config-resolution.ts";
 
 const ownershipStore = createPostgresSessionOwnershipStoreFromEnvironment();
 
@@ -15,7 +16,12 @@ export default defineHook({
       if (!ownershipStore) {
         throw new Error("AGENT_DATABASE_URL is required for tenant-scoped Agent sessions.");
       }
-      await ownershipStore.claim(ctx.session.id, sessionOwnerFromAuth(auth));
+      const owner = sessionOwnerFromAuth(auth);
+      const hostId = auth.attributes.hostId;
+      const binding = !ctx.session.parent && auth.authenticator === "host-jwt" && typeof hostId === "string"
+        ? { hostId, ref: runtimeConfigReference(auth) }
+        : undefined;
+      await ownershipStore.claim(ctx.session.id, owner, binding);
     },
   },
 });

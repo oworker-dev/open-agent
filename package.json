@@ -1,6 +1,6 @@
 {
   "name": "open-agent",
-  "version": "0.1.0-alpha.13",
+  "version": "0.1.0-alpha.20",
   "private": true,
   "type": "module",
   "workspaces": [
@@ -28,6 +28,7 @@
     "dev:eve": "eve dev",
     "doctor:production": "node scripts/doctor-production.ts",
     "doctor:host": "node scripts/doctor-host-resources.mjs",
+    "doctor:runtime": "node scripts/doctor-host-resources.mjs && node scripts/doctor-runtime.ts",
     "eval:fixed": "node scripts/run-fixed-evals.mjs",
     "start:eve": "eve start",
     "start:mailbox-worker": "node scripts/run-agent-mailbox-worker.mjs",
@@ -35,7 +36,7 @@
     "start:workflow-archive": "node scripts/run-workflow-archive-worker.mjs",
     "test:e2e": "playwright test",
     "test:unit": "npm run build:sdk && node --test tests/unit/*.test.ts",
-    "verify:ci": "npm run typecheck && npm run test:unit && npm run verify:provider-failures && npm run verify:mcp-conformance && npm run build:eve && npm run build && npm run verify:sdk-source-distribution && npm run verify:sdk-packages && npm run verify:custom-host-example",
+    "verify:ci": "npm run typecheck && npm run docs:check && npm run test:unit && npm run verify:provider-failures && npm run verify:mcp-conformance && npm run build:eve && npm run build && npm run verify:sdk-source-distribution && npm run verify:sdk-packages && npm run verify:custom-host-example",
     "verify:embed-build": "node scripts/verify-embed-build.mjs",
     "verify:agent-run-api": "node scripts/verify-agent-run-api.mjs",
     "verify:asset-load": "node scripts/verify-asset-upload-load.mjs",
@@ -69,7 +70,12 @@
     "verify:stream-load": "node scripts/verify-idle-stream-load.mjs",
     "verify:mcp-conformance": "node scripts/verify-mcp-conformance.mjs",
     "verify:provider-failures": "node scripts/verify-provider-failures.mjs",
-    "verify:sandbox-reaper": "node scripts/verify-sandbox-reaper.mjs"
+    "verify:sandbox-reaper": "node scripts/verify-sandbox-reaper.mjs",
+    "docs:generate": "node scripts/docs.mjs generate",
+    "docs:check": "node scripts/docs.mjs check",
+    "docs:build": "node scripts/build-public-docs.mjs",
+    "docs:dev": "vitepress dev docs/public --host 127.0.0.1 --port 4332",
+    "docs:preview": "vitepress preview docs/public --host 127.0.0.1 --port 4332"
   },
   "dependencies": {
     "@ai-sdk/openai": "^4.0.24",
@@ -77,10 +83,10 @@
     "@aws-sdk/client-s3": "^3.1111.0",
     "@aws-sdk/s3-request-presigner": "^3.1111.0",
     "@opentelemetry/api": "1.9.1",
-    "@oworker/open-agent-client": "0.1.0-alpha.13",
-    "@oworker/open-agent-contracts": "0.1.0-alpha.13",
-    "@oworker/open-agent-host": "0.1.0-alpha.13",
-    "@oworker/open-agent-ui": "0.1.0-alpha.13",
+    "@oworker/open-agent-client": "0.1.0-alpha.20",
+    "@oworker/open-agent-contracts": "0.1.0-alpha.20",
+    "@oworker/open-agent-host": "0.1.0-alpha.20",
+    "@oworker/open-agent-ui": "0.1.0-alpha.20",
     "@radix-ui/react-use-controllable-state": "1.2.2",
     "@shikijs/core": "4.1.0",
     "@shikijs/engine-javascript": "4.1.0",
@@ -125,9 +131,15 @@
     "@types/react": "19.2.15",
     "@types/react-dom": "19.2.3",
     "patch-package": "^8.0.0",
-    "typescript": "6.0.3"
+    "typescript": "6.0.3",
+    "vite": "8.3.8",
+    "vitepress": "1.6.4",
+    "vue": "3.5.45"
   },
   "overrides": {
+    "vitepress": {
+      "vite": "6.4.6"
+    },
     "ai": "7.0.137",
     "dompurify": "3.4.13",
     "js-yaml": "4.3.1",

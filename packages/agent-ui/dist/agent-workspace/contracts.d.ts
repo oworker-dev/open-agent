@@ -152,6 +152,7 @@ export type AgentTranscriptCoverage = {
     readonly version: 1;
 };
 export type AgentTranscriptWindow = {
+    readonly compacted?: boolean;
     readonly endIndex: number;
     readonly hasMoreBefore: boolean;
     readonly startIndex: number;
@@ -188,7 +189,49 @@ export type AgentThread = {
 export type AgentThreadPatch = Partial<Omit<AgentThread, "id">>;
 export type AgentWorkspaceHostSlots = {
     readonly sidebarFooter?: ReactNode;
+    readonly threadHeaderStart?: ReactNode;
     readonly threadHeaderEnd?: ReactNode;
+    readonly composerAttachment?: import("react").ComponentType<AgentComposerAttachmentProps>;
+    readonly composerModel?: import("react").ComponentType<AgentComposerModelProps>;
+};
+export type AgentComposerAttachmentProps = {
+    readonly disabled: boolean;
+    readonly defaultControl: ReactNode;
+    readonly addAsset: (asset: AgentAssetUpload) => Promise<void>;
+};
+export type AgentComposerModelProps = {
+    readonly models: readonly AgentModelOption[];
+    readonly preferences: AgentThreadPreferences;
+    readonly disabled: boolean;
+    readonly defaultControl: ReactNode;
+    readonly onModelChange: (modelId: string) => void;
+    readonly onReasoningChange: (reasoning: string) => void;
+};
+export type AgentApprovalRequest = {
+    readonly input?: unknown;
+    readonly requestId: string;
+    readonly prompt: string;
+    readonly toolName: string;
+};
+export type AgentApprovalRendererProps = {
+    readonly request: AgentApprovalRequest;
+    readonly locale: import("./i18n.js").AgentLocale;
+    readonly defaultContent: ReactNode;
+};
+export type AgentWorkspaceLayout = {
+    readonly height?: "viewport" | "container";
+    readonly sidebar?: "visible" | "hidden";
+};
+export type AgentWorkspaceHandle = {
+    readonly ready: boolean;
+    createThread(): string | undefined;
+    selectThread(threadId: string): boolean;
+    getActiveThreadId(): string | undefined;
+};
+export type AgentWorkspaceWelcome = {
+    readonly title?: string;
+    readonly icon?: ReactNode;
+    readonly suggestions?: readonly string[];
 };
 export type AgentWorkspaceClientConfig = {
     readonly assetUpload?: AgentAssetUploadAdapter;
@@ -242,6 +285,16 @@ export type AgentSessionDeliverable = {
     readonly url: string;
     readonly version?: string;
 };
+export type AgentTurnDeliverable = AgentSessionDeliverable | (import("@oworker/open-agent-contracts/host-capability").AgentHostDeliverable & {
+    readonly kind: "host";
+});
+export type AgentTurnDeliverableRendererProps = {
+    readonly sessionId: string;
+    readonly turnId: string;
+    readonly deliverables: readonly AgentTurnDeliverable[];
+    readonly onOpenDeliverable: (deliverable: AgentTurnDeliverable) => void;
+};
+export type AgentTurnDeliverableRenderer = import("react").ComponentType<AgentTurnDeliverableRendererProps>;
 export type AgentDeliverableEndpoint = string | ((sessionId: string) => string);
 export type AgentWorkspaceConfig = {
     readonly agentName: string;
@@ -249,13 +302,22 @@ export type AgentWorkspaceConfig = {
     readonly deliverableEndpoint?: AgentDeliverableEndpoint;
     readonly onOpenAsset?: (asset: AgentSessionAsset) => void;
     readonly onOpenDeliverable?: (deliverable: AgentSessionDeliverable) => void;
+    readonly onOpenHostDeliverable?: (deliverable: Extract<AgentTurnDeliverable, {
+        kind: "host";
+    }>) => void;
+    readonly turnDeliverableRenderer?: AgentTurnDeliverableRenderer;
     readonly client?: AgentWorkspaceClientConfig;
     readonly commands?: readonly AgentPromptMenuItem[];
     readonly defaultPreferences: AgentThreadPreferences;
     readonly extensions?: readonly AgentExtensionInfo[];
     readonly hostSlots?: AgentWorkspaceHostSlots;
+    readonly welcome?: AgentWorkspaceWelcome;
+    readonly composerPlaceholder?: string;
+    readonly approvalRenderer?: import("react").ComponentType<AgentApprovalRendererProps>;
+    readonly layout?: AgentWorkspaceLayout;
+    readonly ref?: import("react").Ref<AgentWorkspaceHandle>;
     readonly toolRenderers?: AgentToolRenderers;
-    readonly initialThreadId?: string;
+    readonly initialThreadId?: string | null;
     readonly initialSubagentSessionId?: string;
     readonly mailbox?: AgentWorkspaceMailbox;
     readonly models: readonly AgentModelOption[];

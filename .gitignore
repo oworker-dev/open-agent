@@ -16,5 +16,6 @@ dist
 playwright-report
 test-results
 .tmp/
+docs/public/.vitepress/cache/
 .DS_Store
 *.tsbuildinfo

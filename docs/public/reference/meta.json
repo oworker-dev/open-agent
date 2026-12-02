@@ -1,0 +1,16 @@
+{
+  "title": "API 与类型",
+  "pages": [
+    "index",
+    "http",
+    "routes",
+    "environment",
+    "commands",
+    "sdk-contracts",
+    "sdk-client",
+    "sdk-host",
+    "sdk-ui",
+    "sdk-ui-components",
+    "sdk-mcp-adapter"
+  ]
+}

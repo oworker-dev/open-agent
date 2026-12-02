@@ -1,5 +1,7 @@
 # 思考、工具与流式更新修复
 
+> 历史与专题资料：本文保留实现背景和当时证据，可能包含旧版本行为。当前使用方式见[开发者文档](public/index.md)，维护与发布见[内部手册](internal/index.md)，当前任务状态见 APCC。
+
 ## 修复范围
 
 - 思考计时在对应 `content.completed(kind: reasoning)` 结束，仍有 reasoning preview 时继续计时；模型重试后忽略旧尝试的完成边界。执行组保留独立的任务计时。

@@ -4,6 +4,7 @@ import { POST } from "eve/channels";
 import type { SessionAuthContext } from "eve/context";
 import {
   type AuthFn,
+  ForbiddenError,
   localDev,
   vercelOidc,
 } from "eve/channels/auth";
@@ -11,7 +12,6 @@ import {
   findAgentRuntimeModel,
   isAgentProfileForConfig,
   isAgentReasoningLevelForModel,
-  resolveAgentRuntimeConfig,
   serializeAgentRuntimeConfig,
 } from "../../lib/agent-runtime-config";
 import {
@@ -25,7 +25,7 @@ import { createPostgresAgentMailboxStoreFromEnvironment } from "../../server/dat
 import { createPostgresAgentExtensionStoreFromEnvironment } from "../../server/data/agent-extension-store";
 import { hostJwtAuthFromEnvironment } from "../lib/host-auth";
 import { standaloneCookieAuth } from "../lib/standalone-auth";
-import { withSessionOwnership } from "../lib/session-ownership-auth";
+import { sessionIdFromRequest, sessionOwnerFromAuth, withSessionOwnership } from "../lib/session-ownership-auth";
 import { parseAgentRunPolicy } from "../lib/run-policy";
 import { parseRemoteTraceParent } from "../lib/observability";
 import { verifyMailboxDispatchRequest } from "../lib/mailbox-dispatch-auth.ts";
@@ -38,6 +38,8 @@ import {
 } from "../lib/mailbox-boundary.ts";
 import { parseAnswers, type SessionStreamEvent } from "eve/client";
 import { createMailboxHttpDispatcher } from "../lib/mailbox-http-dispatch.ts";
+import { resolveAuthenticatedRuntimeConfig, runtimeConfigReference } from "../../server/data/runtime-config-resolution.ts";
+import { createSessionConfigurationStore, usesRegisteredRuntimeConfig } from "../../server/data/session-configuration-store.ts";
 
 
 const MODEL_HEADER = "x-agent-model";
@@ -55,6 +57,7 @@ const sessionOwnershipStore = createPostgresSessionOwnershipStoreFromEnvironment
 const mailboxStore = createPostgresAgentMailboxStoreFromEnvironment();
 const extensionStore = createPostgresAgentExtensionStoreFromEnvironment();
 const mailboxHttp = createMailboxHttpDispatcher();
+const configurationStore = createSessionConfigurationStore();
 
 if (process.env.AGENT_HOST_JWT_SECRET?.trim() && !sessionOwnershipStore) {
   throw new Error("AGENT_DATABASE_URL is required when Host JWT authentication is enabled.");
@@ -69,50 +72,69 @@ function withAgentPreferences(authenticate: AuthFn<Request>): AuthFn<Request> {
     const requestedReasoning = request.headers.get(REASONING_HEADER) ?? undefined;
     const requestedExecutionMode = request.headers.get(EXECUTION_MODE_HEADER) ?? undefined;
     const attributes = { ...auth.attributes };
-    const runtimeConfig = resolveAgentRuntimeConfig(attributes);
-    const selectedModel = findAgentRuntimeModel(runtimeConfig, requestedModel) ??
-      findAgentRuntimeModel(runtimeConfig, runtimeConfig.defaultModelId)!;
-
-    if (requestedModel !== undefined && !findAgentRuntimeModel(runtimeConfig, requestedModel)) {
-      throw new Error("The requested Agent model is not published by the active runtime config.");
+    const runtimeConfig = await resolveAuthenticatedRuntimeConfig(auth);
+    const sessionId = auth.authenticator === "host-jwt" ? sessionIdFromRequest(request) : undefined;
+    const row = sessionId ? await configurationStore?.read(sessionId, sessionOwnerFromAuth(auth)) : undefined;
+    if (row?.runtime_config_host_id && row.runtime_config_host_id !== attributes.hostId &&
+        usesRegisteredRuntimeConfig(row)) {
+      throw new ForbiddenError({ code: "agent_session_forbidden", message: "The caller does not belong to the session host." });
     }
-    attributes.agentModelId = selectedModel.id;
-    if (requestedReasoning !== undefined && !isAgentReasoningLevelForModel(selectedModel, requestedReasoning)) {
-      throw new Error("The requested reasoning level is not supported by the selected Agent model.");
-    }
-    if (isAgentReasoningLevelForModel(selectedModel, requestedReasoning)) {
-      attributes.agentReasoning = requestedReasoning;
+    if (usesRegisteredRuntimeConfig(row)) {
+      // Turn start selects from the bound version. Responses and steering
+      // retain the preferences of the current turn.
+      delete attributes.agentModelId;
+      delete attributes.agentReasoning;
+      if (requestedModel !== undefined) attributes.agentModelId = requestedModel;
+      if (requestedReasoning !== undefined) attributes.agentReasoning = requestedReasoning;
     } else {
-      attributes.agentReasoning = selectedModel.defaultReasoning;
-    }
-    const profile = {
-      profileId: request.headers.get(PROFILE_ID_HEADER)?.trim() || runtimeConfig.profile.id,
-      version: request.headers.get(PROFILE_VERSION_HEADER)?.trim() || runtimeConfig.profile.version,
-    };
-    if (!isAgentProfileForConfig(runtimeConfig, profile)) {
-      throw new Error("The Agent profile is invalid or unpublished by the active runtime config.");
-    }
-    attributes.agentProfileId = profile.profileId;
-    attributes.agentProfileVersion = profile.version;
-    attributes.agentRuntimeConfig = serializeAgentRuntimeConfig(runtimeConfig);
-    const runPolicy = resolveAgentRunPolicy(
-      profile,
-      {
+      const selectedModel = findAgentRuntimeModel(runtimeConfig, requestedModel) ??
+        findAgentRuntimeModel(runtimeConfig, runtimeConfig.defaultModelId)!;
+
+      if (requestedModel !== undefined && !findAgentRuntimeModel(runtimeConfig, requestedModel)) {
+        throw new Error("The requested Agent model is not published by the active runtime config.");
+      }
+      attributes.agentModelId = selectedModel.id;
+      if (requestedReasoning !== undefined && !isAgentReasoningLevelForModel(selectedModel, requestedReasoning)) {
+        throw new Error("The requested reasoning level is not supported by the selected Agent model.");
+      }
+      if (isAgentReasoningLevelForModel(selectedModel, requestedReasoning)) {
+        attributes.agentReasoning = requestedReasoning;
+      } else {
+        attributes.agentReasoning = selectedModel.defaultReasoning;
+      }
+      const profile = {
+        profileId: request.headers.get(PROFILE_ID_HEADER)?.trim() || runtimeConfig.profile.id,
+        version: request.headers.get(PROFILE_VERSION_HEADER)?.trim() || runtimeConfig.profile.version,
+      };
+      if (!isAgentProfileForConfig(runtimeConfig, profile)) {
+        throw new Error("The Agent profile is invalid or unpublished by the active runtime config.");
+      }
+      attributes.agentProfileId = profile.profileId;
+      attributes.agentProfileVersion = profile.version;
+      if (!runtimeConfigReference(auth)) {
+        attributes.agentRuntimeConfig = serializeAgentRuntimeConfig(runtimeConfig);
+      }
+      const overrides = {
         ...parseRunPolicyHeader(request.headers.get(RUN_POLICY_HEADER)),
         ...(requestedExecutionMode ? { executionMode: parseExecutionModeHeader(requestedExecutionMode) } : {}),
-      },
-      undefined,
-      runtimeConfig,
-    );
-    const tenantId = attributes.tenantId;
-    if (extensionStore && typeof tenantId === "string" && tenantId.trim()) {
-      await extensionStore.assertPolicyAllowed(
-        tenantId,
-        runPolicy,
-        agentExtensionCatalogForConfig(runtimeConfig),
+      };
+      const runPolicy = resolveAgentRunPolicy(
+        profile,
+        overrides,
+        undefined,
+        runtimeConfig,
       );
+      const tenantId = attributes.tenantId;
+      if (extensionStore && typeof tenantId === "string" && tenantId.trim()) {
+        await extensionStore.assertPolicyAllowed(
+          tenantId,
+          runPolicy,
+          agentExtensionCatalogForConfig(runtimeConfig),
+        );
+      }
+      attributes.agentRunPolicy = JSON.stringify(runPolicy);
+      attributes.agentRunPolicyOverrides = JSON.stringify(overrides);
     }
-    attributes.agentRunPolicy = JSON.stringify(runPolicy);
     const agentRunId = request.headers.get(RUN_ID_HEADER)?.trim();
     if (agentRunId !== undefined && agentRunId !== "") {
       if (!/^arun_[a-zA-Z0-9-]{8,200}$/.test(agentRunId)) {
@@ -168,7 +190,7 @@ const channel = eveChannel({
     // Lets the eve TUI and your Vercel deployments reach the deployed agent.
     withAgentPreferences(vercelOidc()),
     // Standalone Web sessions use an opaque browser credential issued by the
-    // standalone thread API. This path is host-neutral and has no Muses logic.
+    // standalone thread API.
     sessionOwnershipStore
       ? withSessionOwnership(
           withAgentPreferences(standaloneCookieAuth()),
@@ -279,7 +301,13 @@ const mailboxRoute = POST(MAILBOX_ROUTE, async (request, args) => {
     }
     // Never pass retired `revert` or `steer` payloads: Eve drops unknown server
     // send fields. Edits are handled by their explicit transaction below.
-    const auth = mailboxSessionAuth(input);
+    const row = input.callerAuth?.authenticator === "host-jwt"
+      ? await configurationStore?.read(input.sessionId, input) : undefined;
+    if (row?.runtime_config_host_id && row.runtime_config_host_id !== input.callerAuth?.attributes.hostId &&
+        usesRegisteredRuntimeConfig(row)) {
+      return mailboxProblem(403, "mailbox_session_forbidden", "The caller does not belong to the session host.");
+    }
+    const auth = await mailboxSessionAuth(input, usesRegisteredRuntimeConfig(row));
     let history: import("../../server/data/agent-mailbox-store.ts").AgentMailboxEditPlan["history"] | undefined;
     if (revert) {
       if (!mailboxStore) return mailboxProblem(503, "mailbox_store_unavailable", "Editing requires the durable mailbox store.");

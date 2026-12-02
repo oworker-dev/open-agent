@@ -1,0 +1,42 @@
+name: Documentation Site
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  public-site:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+      - run: npm install --global apcc@0.5.0
+      - name: Validate APCC workspace
+        run: |
+          node --input-type=module <<'NODE'
+          import { execFileSync } from "node:child_process";
+          const result = JSON.parse(execFileSync("apcc", ["doctor", "check", "--json"], { encoding: "utf8" }));
+          if (!Array.isArray(result.doctor?.checks)) throw new Error("Invalid APCC doctor response");
+          const failures = result.doctor.checks.filter((check) => check.status === "fail");
+          if (failures.length) throw new Error(JSON.stringify(failures));
+          NODE
+      - run: npm ci
+      # Docs-only build; source/type/example drift is also checked by verify:ci.
+      - run: npm run docs:build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: open-agent-public-docs-site
+          path: dist/public-docs-site/
+          if-no-files-found: error
+          retention-days: 7

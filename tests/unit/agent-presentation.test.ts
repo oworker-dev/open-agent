@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { AgentMessage } from "@oworker/open-agent-ui";
 import { conversationOf, type EveMessage, type SessionStreamEvent } from "eve/client";
+import { placeContextCompactions } from "../../packages/agent-ui/dist/agent-workspace/context-compaction.js";
 import {
   activeTurnIdAfterPendingSubmission, classifyAgentFailure, eventsBeforeLastUserTurn,
   eventsForAssistantSegment, failureForTurn, hasModelStepOutput, hasSettledLatestTurn, hasTerminalSessionBoundary,
@@ -136,6 +140,30 @@ test("failed model diagnostics attach to the owning step and turn", () => {
   assert.equal(hasTerminalSessionBoundary(events), false);
 });
 
+test("cumulative input exhaustion is a single turn failure even after a model retry", () => {
+  const budgetError = { code: "HOOK_FAILED", message: "AgentRun policy exceeded maxInputTokens (1009573 > 1000000)." };
+  const events = [...running(), ...line(4,
+    { type: "model.retried", scope: { turnId: "turn" }, data: { runId: "turn:run", attempt: 0, error } }),
+    ...line(5,
+      { type: "content.completed", scope: { turnId: "turn" }, data: { partId: "reason", runId: "turn:run", kind: "reasoning", phase: "narration", value: "Preparing the next step" } },
+      { type: "model.settled", scope: { turnId: "turn" }, data: { runId: "turn:run", outcome: "failed", error: budgetError } },
+      { type: "turn.settled", data: { turnId: "turn", outcome: "failed", error: budgetError } })];
+  const step = presentAgentStep(events, "turn", 0);
+  assert.equal(step.failure, undefined);
+  assert.equal(step.retry, undefined);
+  assert.equal(presentAgentTurn(assistant(events), events)?.status, "failed");
+  assert.deepEqual(failureForTurn(events, "turn"), budgetError);
+  assert.equal(classifyAgentFailure(budgetError), "input-budget");
+  assert.equal(isRetryableAgentFailure(budgetError), false);
+  const html = renderToStaticMarkup(createElement(AgentMessage, {
+    canRespond: false, events, isStreaming: false, locale: "zh-CN", message: assistant(events),
+    onInputResponses: () => {},
+  }));
+  assert.equal(html.match(/data-agent-failure-alert/gu)?.length, 1);
+  assert.match(html, /已达累计输入上限/u);
+  assert.doesNotMatch(html, /正在重试/u);
+});
+
 test("model-only failures do not create a tool execution group", () => {
   const events = [...running(), ...line(4,
     { type: "model.settled", scope: { turnId: "turn" }, data: { runId: "turn:run", outcome: "failed", error } },
@@ -217,6 +245,42 @@ test("steering stays between the assistant content produced before and after adm
   assert.equal(eventsForAssistantSegment(last, events).events.some((event) => event.type === "content.completed" && event.data.partId === "before"), false);
   assert.equal(presentAgentTurn(first, events)?.finalPart, undefined);
   assert.equal(presentAgentTurn(last, events)?.finalPart?.text, "After");
+});
+
+test("compaction notices stay with their original segment when later history loads", () => {
+  const events = [...running(), ...line(4,
+    { type: "content.completed", scope: { turnId: "turn" }, data: { partId: "before", runId: "turn:run", kind: "text", phase: "narration", value: "Before" } },
+    { type: "context.started", data: { changeId: "automatic", kind: "compaction", turnId: "turn" } },
+  ), ...line(5,
+    { type: "context.settled", scope: { turnId: "turn" }, data: { changeId: "automatic", kind: "compaction", outcome: "completed" } },
+    { type: "delivery.admitted", data: { deliveryId: "steer", source: { channel: "eve" } } },
+    { type: "delivery.consumed", scope: { turnId: "turn" }, data: { deliveryId: "steer", turnId: "turn", parts: [{ kind: "text", text: "Adjust" }] } },
+  ), ...reply(6, "turn", "delivery", "After"), ...line(7,
+    { type: "context.started", data: { changeId: "manual", kind: "compaction" } },
+    { type: "context.settled", data: { changeId: "manual", kind: "compaction", outcome: "completed" } },
+  ), ...startTurn(8, "next", "next-delivery", "Continue", "turn")];
+  const messages = conversationOf(events).messages;
+  const notices = placeContextCompactions(events, messages);
+  assert.deepEqual([...notices.beforeReply], [["turn:assistant", [{ id: "automatic", status: "completed" }]]]);
+  assert.deepEqual([...notices.beforeUser], [["next-delivery:user", [{ id: "manual", status: "completed" }]]]);
+  assert.deepEqual(notices.tail, []);
+  const withoutStart = events.filter((event) => event.type !== "context.started" || event.data.changeId !== "automatic");
+  assert.deepEqual(placeContextCompactions(withoutStart, messages), notices);
+});
+
+test("a stopped compaction keeps its stopped notice if the summary abort is reported as a failure", () => {
+  const events = [...running(), ...line(4,
+    { type: "context.started", data: { changeId: "first", kind: "compaction", turnId: "turn" } },
+    { type: "context.settled", data: { changeId: "first", kind: "compaction", outcome: "completed" } },
+    { type: "context.started", data: { changeId: "automatic", kind: "compaction", turnId: "turn" } },
+  ), ...line(5, { type: "context.settled", data: { changeId: "automatic", kind: "compaction", outcome: "failed" } })];
+  const messages = conversationOf(events).messages.map((message) => message.role === "assistant"
+    ? { ...message, metadata: { ...message.metadata, localStopStreamIndex: 5 } }
+    : message);
+  assert.deepEqual(placeContextCompactions(events, messages).beforeReply.get("turn:assistant"), [
+    { id: "first", status: "completed" },
+    { id: "automatic", status: "interrupted" },
+  ]);
 });
 
 test("steered thinking keeps the full turn's step index and never reinserts earlier reasoning", () => {
@@ -359,11 +423,36 @@ test("edit prefix ends before the latest turn and retains earlier complete commi
   assert.equal(prefix.at(-1)?.meta.endOfLine, undefined);
 });
 
-test("usage reconciles streamed estimates to recorded provider usage", () => {
+test("streamed text only changes usage when the provider reports it", () => {
   const events = [...running(), ...line(4, { type: "content.delta", scope: { turnId: "turn", runId: "turn:run" }, data: { partId: "answer", kind: "text", delta: "x".repeat(400) } })];
-  assert.equal(summarizeUsage(events).isEstimated, true);
+  assert.equal(summarizeUsage(events).contextInputTokens, undefined);
+  assert.equal(summarizeUsage(events).outputTokens, 0);
   events.push(...line(5, { type: "usage.recorded", data: { kind: "model", owner: { runId: "turn:run" }, usage: { inputTokens: 200, outputTokens: 100, cacheReadTokens: 50, cacheWriteTokens: 0, costUsd: 0.01 } } }));
-  assert.equal(summarizeUsage(events).isEstimated, false);
   assert.equal(summarizeUsage(events).contextInputTokens, 200);
   assert.equal(summarizeUsage(events).outputTokens, 100);
+});
+
+test("delegation and summary spend count toward totals without replacing the model input", () => {
+  const usage = (inputTokens: number, outputTokens = 0, cacheReadTokens = 0) => ({
+    inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens: 0,
+  });
+  const events = [...running(),
+    ...line(4, { type: "usage.recorded", data: { kind: "model", owner: { runId: "turn:run" }, usage: usage(305_857, 100, 280_000) } }),
+    ...line(5, { type: "usage.recorded", data: { kind: "model", owner: { callId: "child" }, usage: usage(12_000, 30) } }),
+    ...line(6, { type: "usage.recorded", data: { kind: "delegated-late", usage: usage(500) } }),
+    ...line(7, { type: "model.requested", data: { runId: "summary", owner: { changeId: "compact" } } }),
+    ...line(8, { type: "usage.recorded", data: { kind: "model", owner: { runId: "summary" }, usage: usage(200_000, 200) } }),
+    ...line(9, { type: "context.settled", data: { changeId: "compact", kind: "compaction", outcome: "failed" } }),
+  ];
+  assert.deepEqual(summarizeUsage(events), {
+    cacheReadTokens: 280_000, cacheWriteTokens: 0, contextInputTokens: 305_857,
+    costUsd: 0, inputTokens: 518_357, outputTokens: 330, steps: 4,
+  });
+  events.push(...line(10, { type: "context.settled", data: { changeId: "compact-again", kind: "compaction", outcome: "completed" } }));
+  assert.equal(summarizeUsage(events).contextInputTokens, undefined);
+  events.push(...line(11, { type: "usage.recorded", data: { kind: "model", owner: { runId: "next-model" }, usage: usage(8_000) } }));
+  assert.equal(summarizeUsage(events).contextInputTokens, 8_000);
+  events.push(...line(12, { type: "context.settled", data: { changeId: "clear", kind: "clear", outcome: "completed", selects: null } }));
+  assert.equal(summarizeUsage(events).contextInputTokens, undefined);
+  assert.equal(summarizeUsage(events).inputTokens, 526_357);
 });

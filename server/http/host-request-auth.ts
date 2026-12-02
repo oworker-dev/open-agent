@@ -8,10 +8,8 @@ import { hostJwtAuthFromEnvironment } from "../../agent/lib/host-auth.ts";
 import { sessionOwnerFromAuth } from "../../agent/lib/session-ownership-auth.ts";
 import type { AgentSessionOwner } from "../data/session-ownership-store.ts";
 import type { SessionAuthContext } from "eve/context";
-import {
-  resolveAgentRuntimeConfig,
-  type AgentRuntimeConfigSnapshot,
-} from "../../lib/agent-runtime-config.ts";
+import type { AgentRuntimeConfigSnapshot } from "../../lib/agent-runtime-config.ts";
+import { resolveAuthenticatedRuntimeConfig } from "../data/runtime-config-resolution.ts";
 
 export type HostRequestAuthentication =
   | {
@@ -28,7 +26,9 @@ export const HOST_AGENT_SCOPE = {
   approvalRead: "agent:approvals:read",
   mailboxRead: "agent:mailbox:read",
   mailboxWrite: "agent:mailbox:write",
+  runtimeConfigWrite: "agent:runtime-configs:write",
   sessionDelete: "agent:sessions:delete",
+  sessionConfigure: "agent:sessions:configure",
   sessionRead: "agent:sessions:read",
   sessionWrite: "agent:sessions:write",
   subagentRead: "agent:subagents:read",
@@ -70,22 +70,7 @@ export async function authenticateHostRequest(
         }),
       };
     }
-    let runtimeConfig: AgentRuntimeConfigSnapshot;
-    try {
-      runtimeConfig = resolveAgentRuntimeConfig(auth.attributes);
-    } catch {
-      return {
-        ok: false,
-        response: Response.json(
-          {
-            code: "host_runtime_config_invalid",
-            error: "The Host token contains an invalid Agent Runtime Config snapshot.",
-            ok: false,
-          },
-          { headers: { "cache-control": "no-store" }, status: 403 },
-        ),
-      };
-    }
+    const runtimeConfig = await resolveAuthenticatedRuntimeConfig(auth);
     return {
       accessToken,
       identity: sessionOwnerFromAuth(auth),

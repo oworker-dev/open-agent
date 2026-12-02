@@ -11,12 +11,12 @@ const MarkdownTextImpl = () => {
     return (_jsx(MarkdownTextPrimitive, { remarkPlugins: [remarkGfm], className: "aui-md", components: defaultComponents, defer: true }));
 };
 export const MarkdownText = memo(MarkdownTextImpl);
-export function StaticMarkdownText({ text }) {
+export const StaticMarkdownText = memo(function StaticMarkdownText({ text }) {
     return (_jsx("div", { className: "aui-md", children: _jsx(ReactMarkdown, { remarkPlugins: [remarkGfm], components: {
                 ...defaultComponents,
                 code: ({ className, children, ...props }) => (_jsx("code", { className: cn("aui-md-inline-code rounded-md bg-muted px-1.5 py-0.5 font-mono text-[0.85em]", className), ...props, children: children })),
             }, children: text }) }));
-}
+});
 const CodeHeader = ({ language, code }) => {
     const { isCopied, copyToClipboard } = useCopyToClipboard();
     const onCopy = () => {

@@ -17,8 +17,9 @@ import {
   resolveAgentRuntimeModel,
   runtimeDefinitionLimits,
 } from "../lib/agent-runtime-config";
-import { readAgentRuntimeConfig } from "./lib/runtime-config.ts";
-import { createProviderFetch } from "../lib/provider-http";
+import { readAgentRuntimeConfig, resolveAgentModelContextWindow } from "./lib/runtime-config.ts";
+import { registeredTurnPreferences, sessionConfigurationState } from "./lib/session-configuration.ts";
+import { createProviderFetch, providerCacheUsageMiddleware } from "../lib/provider-http";
 import { providerOutputBudgetMiddleware } from "../lib/provider-output-budget";
 import { eveOwnedProviderRetryMiddleware } from "../lib/provider-retry-boundary";
 import { assetModelInputMiddleware } from "./lib/asset-model-input.ts";
@@ -65,6 +66,7 @@ function createAgentModel(
       }),
       providerOutputBudgetMiddleware(Math.min(modelMaxOutputTokens, maxOutputTokens)),
       eveOwnedProviderRetryMiddleware,
+      ...(process.env.AGENT_PROVIDER_CACHE_DIAGNOSTICS === "1" ? [providerCacheUsageMiddleware] : []),
       ...(imageContext ? [assetModelInputMiddleware(imageContext)] : []),
     ],
     model: openai(providerModelId),
@@ -83,21 +85,25 @@ export default defineAgent({
         }
         const config = readAgentRuntimeConfig(ctx);
         const attributes = ctx.session.auth.current?.attributes;
-        const requestedModel = attributes?.agentModelId;
-        const requestedReasoning = attributes?.agentReasoning;
+        const preferences = registeredTurnPreferences.get();
+        const requestedModel = preferences ? preferences.modelId : attributes?.agentModelId;
+        const requestedReasoning = preferences ? preferences.reasoning : attributes?.agentReasoning;
         const model = findAgentRuntimeModel(config, requestedModel) ??
           resolveAgentRuntimeModel(config, config.defaultModelId);
         const reasoning = isAgentReasoningLevelForModel(model, requestedReasoning)
           ? requestedReasoning
           : model.defaultReasoning;
 
+        const sessionConfig = sessionConfigurationState.get()?.configuration;
         return {
           model: createAgentModel(model.providerModelId, reasoning, model.maxOutputTokens, { session: {
             id: ctx.session.id,
             auth: ctx.session.auth,
             parent: { rootSessionId: imageRootSession.get() ?? ctx.session.id },
           } }),
-          modelContextWindowTokens: model.contextWindowTokens,
+          modelContextWindowTokens: resolveAgentModelContextWindow(
+            ctx, model, deploymentConfig, sessionConfig && "modelWindows" in sessionConfig ? sessionConfig.modelWindows : undefined,
+          ),
           modelOptions: {
             providerOptions: {
               openai: {

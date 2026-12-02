@@ -132,6 +132,8 @@ test("publishes separate least-privilege scopes for session control surfaces", (
     "agent:approvals:read",
     "agent:mailbox:read",
     "agent:mailbox:write",
+    "agent:runtime-configs:write",
+    "agent:sessions:configure",
     "agent:sessions:delete",
     "agent:sessions:read",
     "agent:sessions:write",

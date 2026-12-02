@@ -1,4 +1,4 @@
-import { AGENT_HOST_CAPABILITY_CONTRACT_VERSION, } from "@oworker/open-agent-contracts/host-capability";
+import { AGENT_HOST_CAPABILITY_CONTRACT_VERSION, parseAgentHostDeliverables, } from "@oworker/open-agent-contracts/host-capability";
 import { signAgentHostCapabilityRequest } from "./capability-signature.js";
 export function createAgentHostCapabilityClient(options) {
     const fetchImplementation = options.fetch ?? globalThis.fetch;
@@ -62,7 +62,13 @@ export function createAgentHostCapabilityClient(options) {
                 !("output" in payload)) {
                 throw contractError(payload);
             }
-            return payload;
+            const response = payload;
+            if (response.deliverables === undefined)
+                return response;
+            const deliverables = parseAgentHostDeliverables(response.deliverables);
+            if (!deliverables)
+                throw contractError(payload);
+            return { ...response, deliverables };
         },
     };
 }

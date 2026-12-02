@@ -32,7 +32,7 @@ export const MarkdownText = memo(MarkdownTextImpl);
  * The regular MarkdownText remains the assistant-ui primitive renderer; this
  * adapter keeps the same registry styles for the durable task projection.
  */
-export function StaticMarkdownText({ text }: { readonly text: string }) {
+export const StaticMarkdownText = memo(function StaticMarkdownText({ text }: { readonly text: string }) {
   return (
     <div className="aui-md">
       <ReactMarkdown
@@ -56,7 +56,7 @@ export function StaticMarkdownText({ text }: { readonly text: string }) {
       </ReactMarkdown>
     </div>
   );
-}
+});
 
 const CodeHeader: FC<CodeHeaderProps> = ({ language, code }) => {
   const { isCopied, copyToClipboard } = useCopyToClipboard();

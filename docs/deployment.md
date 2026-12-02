@@ -1,5 +1,7 @@
 # Self-hosted Deployment Runbook
 
+> 历史与专题资料：本文保留实现背景和当时证据，可能包含旧版本行为。当前使用方式见[开发者文档](public/index.md)，维护与发布见[内部手册](internal/index.md)，当前任务状态见 APCC。
+
 This runbook describes the supported self-hosted alpha topology. It does not
 claim that an unverified deployment is production-ready.
 
@@ -68,12 +70,13 @@ also includes aggregate admission activity (`activeSessions`, `limit`, and
 `queuedSessions`). This is process-local diagnostics only; the PostgreSQL
 AgentRun gate remains authoritative across Web replicas.
 
-Use a unique `WORKFLOW_POSTGRES_JOB_PREFIX` for every World. The supported Eve
-prefix is `open_agent_`; the Muses host uses `muses_` in its own database.
+Set `WORKFLOW_POSTGRES_JOB_PREFIX` to a unique value for each World that shares a
+database. The reference Open Agent deployment uses `open_agent_`. The production
+doctor reserves `workflow_` for Workflow's default queue.
 
 Set `AGENT_DEPLOYMENT_TENANCY` explicitly. The documented Docker topology is a
 single-tenant alpha/staging baseline. A deployment serving mutually untrusted
-tenants must use a reviewed microVM backend such as microsandbox or Vercel
+tenants must use the reviewed microVM backend Vercel
 Sandbox; the production doctor rejects multi-tenant Docker.
 
 ## Preflight
@@ -109,7 +112,33 @@ secret manager, then run:
 npm ci
 npm run verify:ci
 npm run doctor:production
+npm run doctor:runtime
 ```
+
+`doctor:production` validates configuration and the compiled Workflow World;
+it does not prove that dependencies can accept work. With the deployment's
+environment loaded, `doctor:runtime` first runs the host resource check below,
+then sequentially verifies both PostgreSQL connections, rejects read-only
+transactions, and performs a temporary-table write/read with rollback. It also
+uploads a small unique asset through the configured store and scanner, checks
+the exact downloaded bytes, and deletes its own asset. Failed cleanup fails the
+check. Existing business records and assets are untouched; only the probe's own
+asset metadata and bytes are created and removed. Custom host asset
+adapters must be registered in that diagnostic process as in normal bootstrap.
+
+Database connection and statement timeouts are five seconds; the dependency
+probe process has a 90-second deadline. An interrupted probe reports cleanup as
+unconfirmed; its asset has a ten-minute expiry for the normal asset cleanup
+worker. Inspect the database/object-store volume separately if it is on another
+host or mount. Temporary-table writes do not verify Workflow schema/migrations,
+WAL capacity or a model provider: keep a real native-session/AgentRun smoke test
+in deployment acceptance, and validate business outputs before declaring a
+host integration healthy. Diagnostics do not send model requests or retry old
+ambiguous submissions.
+
+Unexpected asset upload errors include an `errorId` (also in `x-error-id`). Match
+it to the structured `asset_store_failed` server log. Logs contain dependency
+error classifications, not request bodies, signed URLs or credentials.
 
 Run `npm run doctor:host` on the deployment host before a capacity test. It is a
 read-only check that reports effective CPU, cgroup, memory, swap, disk, and
@@ -240,7 +269,7 @@ explicit process lifecycle capability.
 
 Set `AGENT_SANDBOX_NETWORK_MODE` explicitly in production. `isolated` blocks
 all sandbox egress, `standard` allows the built-in dependency/source domains
-plus `AGENT_SANDBOX_NETWORK_ALLOWLIST` on microsandbox or Vercel, and `trusted`
+plus `AGENT_SANDBOX_NETWORK_ALLOWLIST` on Vercel, and `trusted`
 enables allow-all only for a trusted single-tenant deployment. Docker supports
 only `isolated` and `trusted` because its Eve backend has no domain-level policy.
 

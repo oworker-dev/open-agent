@@ -1,5 +1,7 @@
 # Open Agent 工作交接报告
 
+> 历史与专题资料：本文保留实现背景和当时证据，可能包含旧版本行为。当前使用方式见[开发者文档](public/index.md)，维护与发布见[内部手册](internal/index.md)，当前任务状态见 APCC。
+
 更新时间：2026-09-05  
 当前本地检查点：`6c12496 chore: checkpoint production preview`
 

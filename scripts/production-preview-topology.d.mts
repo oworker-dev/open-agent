@@ -20,6 +20,8 @@ export function assertBuiltEveWorkflowWorld(
   expectedWorld?: string,
 ): void;
 
+export function assertBuiltEveSandbox(preparedArtifacts: unknown, providerName: string): void;
+
 export function productionPreviewExitCode(
   outcome: Readonly<{ code: number | null; signal: NodeJS.Signals | null }>,
   shutdownRequested: boolean,

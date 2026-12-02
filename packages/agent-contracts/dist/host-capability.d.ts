@@ -24,5 +24,18 @@ export type AgentHostCapabilityInvokeResponse = {
     readonly contractVersion: typeof AGENT_HOST_CAPABILITY_CONTRACT_VERSION;
     readonly capability: string;
     readonly output: JsonValue;
+    readonly deliverables?: readonly AgentHostDeliverable[];
 };
+/** A versioned result owned and served by the authenticated host. */
+export type AgentHostDeliverable = {
+    readonly id: string;
+    readonly title: string;
+    readonly mediaType: string;
+    readonly url: string;
+    readonly version?: string;
+    readonly description?: string;
+    readonly thumbnailUrl?: string;
+    readonly downloadUrl?: string;
+};
+export declare function parseAgentHostDeliverables(value: unknown): readonly AgentHostDeliverable[] | undefined;
 //# sourceMappingURL=host-capability.d.ts.map

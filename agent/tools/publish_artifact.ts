@@ -47,7 +47,7 @@ export default defineTool({
       version: input.version,
     });
     const token = createArtifactToken(record.artifactId, expiresAt);
-    const baseUrl = process.env.AGENT_PUBLIC_BASE_URL?.trim();
+    const baseUrl = process.env.AGENT_ARTIFACT_PUBLIC_BASE_URL?.trim() || process.env.AGENT_PUBLIC_BASE_URL?.trim();
     const pathPart = `/api/artifacts/${encodeURIComponent(record.artifactId)}?token=${encodeURIComponent(token)}`;
     const url = baseUrl ? new URL(pathPart, `${baseUrl.replace(/\/$/u, "")}/`).toString() : pathPart;
     return {

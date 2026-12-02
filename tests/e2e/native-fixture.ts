@@ -22,6 +22,8 @@ export class NativeFixture {
   onEdit?: (body: Record<string, unknown>) => Promise<void>;
   onCancel?: (turnId?: string) => Promise<void>;
   onRead?: (start: number) => Promise<void>;
+  onRepair?: () => Promise<void>;
+  eventWindow?: AgentThreadCollection["threads"][number]["transcriptWindow"];
   page: Page;
   constructor(page: Page, readonly namespace: "standalone" | "agent" = "standalone") { this.page = page; }
   get cursor() { return eveEventsCursor(this.events); }
@@ -82,10 +84,12 @@ export class NativeFixture {
         const thread = this.collection.threads.find((item) => item.id === threadId);
         if (!thread) return route.fulfill({ status: 404, json: { ok: false } });
         if (!idle(conversationOf(this.events).view)) return route.fulfill({ status: 409, json: { ok: false } });
+        await this.onRepair?.();
         const repaired = { ...thread, events: [...this.events], transcriptCoverage: {
           version: 1 as const, projection: "v27-source-lines" as const, startIndex: 0,
           endIndex: this.cursor, complete: true, authoritative: true,
         } };
+        this.eventWindow = undefined;
         this.collection = { ...this.collection, threads: this.collection.threads.map((item) => item.id === threadId ? repaired : item) };
         this.revision++;
         return route.fulfill({ json: { thread: repaired, revision: this.revision }, headers: { etag: `"${this.revision}"` } });
@@ -94,8 +98,9 @@ export class NativeFixture {
         const thread = this.collection.threads.find((item) => item.id === threadId);
         const result = url.searchParams.get("view") === "index" || !threadId
           ? { collection: summarizeThreadCollection(this.collection), revision: this.revision }
-          : { thread: thread ?? null, revision: this.revision, eventWindow: { startIndex: 0, endIndex: thread?.events.length ?? 0,
-            total: thread?.events.length ?? 0, hasMoreBefore: false } };
+          : { thread: thread ?? null, revision: this.revision, eventWindow: this.eventWindow ?? {
+            startIndex: 0, endIndex: thread?.events.length ?? 0, total: thread?.events.length ?? 0, hasMoreBefore: false,
+          } };
         return route.fulfill({ json: result, headers: { etag: `"${this.revision}"` } });
       }
       const expected = Number((request.headers()["if-match"] ?? "").replaceAll('"', ""));
@@ -111,6 +116,8 @@ export class NativeFixture {
       this.revision++;
       return route.fulfill({ json: { ok: true, revision: this.revision }, headers: { etag: `"${this.revision}"` } });
     });
+    await page.route(`**/api/${this.namespace}/sessions/${this.sessionId}/subagents`, (route) =>
+      route.fulfill({ json: { children: [] } }));
     await page.route(`**/api/${this.namespace}/sessions/${this.sessionId}`, async (route) => {
       if (route.request().method() === "POST") {
         const turnId = (route.request().postDataJSON() as { turnId?: string }).turnId;
@@ -144,10 +151,15 @@ export class NativeFixture {
       clientMessageId: this.edits.at(-1)?.clientMessageId, itemId: `mail-${this.edits.length}`, status: this.mailboxStatus,
     } } }));
   }
-  seed(count = 1, id = "native-thread") {
+  seed(count = 1, id = "native-thread", beforeReply?: (index: number) => SessionStreamEvent[]) {
     this.events = line(0, { type: "session.started", data: {} });
-    for (let i = 0; i < count; i++) this.events.push(...startTurn(this.cursor, `history-${i}`, `history-delivery-${i}`, `History request ${i}`, i ? `history-${i-1}` : null),
-      ...reply(this.cursor + 3, `history-${i}`, `history-delivery-${i}`, `History reply ${i}`));
+    for (let i = 0; i < count; i++) {
+      const turnId = `history-${i}`;
+      const deliveryId = `history-delivery-${i}`;
+      this.events.push(...startTurn(this.cursor, turnId, deliveryId, `History request ${i}`, i ? `history-${i - 1}` : null));
+      if (beforeReply) this.events.push(...beforeReply(i));
+      this.events.push(...reply(this.cursor, turnId, deliveryId, `History reply ${i}`));
+    }
     const now = Date.now();
     this.collection = parseThreadCollection({ version: 2, activeThreadId: id, threads: [{ id, createdAt: now, updatedAt: now,
       title: "Native history", events: this.events, closedInputRequestIds: [], queuedTurns: [], preferences: {

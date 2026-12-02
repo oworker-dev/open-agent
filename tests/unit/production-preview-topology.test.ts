@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   assertBuiltEveProxy,
+  assertBuiltEveSandbox,
   assertBuiltEveWorkflowWorld,
   configureEveNextProductionPort,
   PRODUCTION_PREVIEW_DEFAULT_ACTIVE_RUNS,
@@ -68,4 +69,11 @@ test("treats every unexpected critical process exit as a supervisor failure", ()
   assert.equal(productionPreviewExitCode({ code: 23, signal: null }, false), 23);
   assert.equal(productionPreviewExitCode({ code: null, signal: "SIGKILL" }, false), 1);
   assert.equal(productionPreviewExitCode({ code: null, signal: "SIGTERM" }, true), 0);
+});
+
+test("requires a prepared root sandbox for the preview sandbox provider", () => {
+  const docker = { nodeId: "__root__", providerName: "open-agent-docker", artifact: { image: "agent:test" } };
+  assert.throws(() => assertBuiltEveSandbox({ entries: [] }, "open-agent-docker"), /missing the prepared root sandbox/u);
+  assert.throws(() => assertBuiltEveSandbox({ entries: [docker] }, "open-agent-vercel"), /open-agent-vercel/u);
+  assert.doesNotThrow(() => assertBuiltEveSandbox({ entries: [docker] }, "open-agent-docker"));
 });

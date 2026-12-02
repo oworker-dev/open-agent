@@ -1,5 +1,10 @@
 import type { AgentDeliverableEndpoint, AgentSessionDeliverable, AgentWorkspaceClientConfig } from "./contracts.js";
 import type { SessionStreamEvent } from "eve/client";
+import type { EveMessage } from "eve/react";
+import type { AgentTurnDeliverable } from "./contracts.js";
+export declare function hostDeliverablesForMessage(message: EveMessage): readonly Extract<AgentTurnDeliverable, {
+    kind: "host";
+}>[];
 export declare function publicationVersionLabel(version: string | undefined): string | undefined;
 export declare function deliverableExpired(deliverable: AgentSessionDeliverable): boolean;
 export declare function sessionPublicationsFromEvents(events: readonly SessionStreamEvent[]): readonly AgentSessionDeliverable[];

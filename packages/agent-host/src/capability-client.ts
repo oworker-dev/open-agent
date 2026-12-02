@@ -1,6 +1,7 @@
 import type { AgentHostInvocationIdentity } from "@oworker/open-agent-contracts/host";
 import {
   AGENT_HOST_CAPABILITY_CONTRACT_VERSION,
+  parseAgentHostDeliverables,
   type AgentHostCapabilitiesResponse,
   type AgentHostCapabilityDescriptor,
   type AgentHostCapabilityInvokeRequest,
@@ -99,7 +100,11 @@ export function createAgentHostCapabilityClient(
       ) {
         throw contractError(payload);
       }
-      return payload as AgentHostCapabilityInvokeResponse;
+      const response = payload as AgentHostCapabilityInvokeResponse;
+      if (response.deliverables === undefined) return response;
+      const deliverables = parseAgentHostDeliverables(response.deliverables);
+      if (!deliverables) throw contractError(payload);
+      return { ...response, deliverables };
     },
   };
 }

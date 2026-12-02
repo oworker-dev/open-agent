@@ -1,5 +1,5 @@
 import { conversationOf, type SessionStreamEvent } from "eve/client";
-import { activeTurn, call, calls, children, contentPreviews, failure, openInteractions, parts, runs, session, task, turn, turns, waiting, type Interaction, type SessionView } from "eve/events";
+import { activeTurn, call, calls, children, contentPreviews, failure, openInteractions, part, parts, runs, session, task, turn, turns, waiting, type Interaction, type RunObservation, type SessionView } from "eve/events";
 import type { EveMessage, EveMessagePart, EveToolPart } from "eve/react";
 import type { AgentInterruptedTurn, AgentPendingTurn, AgentSubagentSummary } from "./contracts.js";
 
@@ -66,10 +66,15 @@ export type AgentTurnFailure = {
   readonly statusCode?: number;
 };
 
-export type AgentFailureCategory = "network" | "provider" | "timeout" | "unknown";
+export type AgentFailureCategory = "input-budget" | "network" | "provider" | "timeout" | "unknown";
 
-/** Classify transport/provider failures for a stable user-facing status. */
+function isInputBudgetFailure(failure: AgentTurnFailure | undefined): boolean {
+  return failure?.code === "HOOK_FAILED" && failure.message.startsWith("AgentRun policy exceeded maxInputTokens");
+}
+
+/** Classify failures for a stable user-facing status. */
 export function classifyAgentFailure(failure: AgentTurnFailure): AgentFailureCategory {
+  if (isInputBudgetFailure(failure)) return "input-budget";
   const code = failure.code.toLocaleLowerCase();
   const message = failure.message.toLocaleLowerCase();
   const value = `${code} ${message}`;
@@ -84,6 +89,7 @@ export function classifyAgentFailure(failure: AgentTurnFailure): AgentFailureCat
 
 /** Decide retryability from Eve diagnostics before falling back to text. */
 export function isRetryableAgentFailure(failure: AgentTurnFailure): boolean {
+  if (isInputBudgetFailure(failure)) return false;
   if (failure.retryable !== undefined) return failure.retryable;
   if (failure.statusCode !== undefined && failure.statusCode >= 400 && failure.statusCode < 500) {
     // Provider 403/404s are recoverable in Open Agent even when Eve's durable
@@ -137,13 +143,32 @@ export function presentationSnapshot(events: readonly SessionStreamEvent[]) {
   snapshots.set(events, { length: events.length, last: events.at(-1), value });
   return value;
 }
+
+const runsByView = new WeakMap<SessionView, ReadonlyMap<string, readonly RunObservation[]>>();
+function runsForTurn(view: SessionView, turnId: string): readonly RunObservation[] {
+  let index = runsByView.get(view);
+  if (!index) {
+    const grouped = new Map<string, RunObservation[]>();
+    for (const run of runs(view)) {
+      if (!run.turnId) continue;
+      const entries = grouped.get(run.turnId) ?? [];
+      entries.push(run);
+      grouped.set(run.turnId, entries);
+    }
+    index = grouped;
+    runsByView.set(view, index);
+  }
+  return index.get(turnId) ?? [];
+}
+
 export function eventTurnId(event: SessionStreamEvent): string | undefined {
   return event.scope?.turnId ?? ("turnId" in event.data ? event.data.turnId : undefined);
 }
 export function eventStepIndex(event: SessionStreamEvent, events: readonly SessionStreamEvent[]): number | undefined {
   const runId = event.scope?.runId ?? ("runId" in event.data ? event.data.runId : undefined);
   const turnId = eventTurnId(event);
-  const allRuns = runs(presentationSnapshot(events).view, turnId ? { turnId } : undefined);
+  const view = presentationSnapshot(events).view;
+  const allRuns = turnId ? runsForTurn(view, turnId) : runs(view);
   return runId ? ((index) => index < 0 ? undefined : index)(allRuns.findIndex((candidate) => candidate.runId === runId)) : undefined;
 }
 export function eventTimestamp(event: SessionStreamEvent | undefined): number | undefined {
@@ -237,12 +262,17 @@ export function projectInterruptedMessages(
 export function presentAgentStep(events: readonly SessionStreamEvent[], turnId: string | undefined, stepIndex: number): AgentStepPresentation {
   if (!turnId) return { status: "running" };
   const view = presentationSnapshot(events).view;
-  const run = runs(view, { turnId })[stepIndex];
-  const latest = runs(view, { turnId }).at(-1);
+  const turnRuns = runsForTurn(view, turnId);
+  const run = turnRuns[stepIndex];
+  const latest = turnRuns.at(-1);
   const terminalFailure = latest?.runId === run?.runId ? failure(view, turnId) : undefined;
   const runFailure = run?.outcome === "failed" ? run.error : undefined;
-  const error = terminalFailure ?? runFailure;
-  const retries = events.flatMap((event) => event.type === "model.retried" && event.data.runId === run?.runId
+  // Budget exhaustion belongs to the turn. A reasoning row can be collapsed
+  // or absent, so the turn renders the only budget alert.
+  const stepFailure = terminalFailure ?? runFailure;
+  const inputBudgetReached = isInputBudgetFailure(stepFailure);
+  const error = inputBudgetReached ? undefined : stepFailure;
+  const retries = inputBudgetReached ? [] : events.flatMap((event) => event.type === "model.retried" && event.data.runId === run?.runId
     ? [{ attempt: event.data.attempt + 1, error: event.data.error, ...(error ? { exhausted: true } : {}) }]
     : []);
   return {
@@ -250,13 +280,13 @@ export function presentAgentStep(events: readonly SessionStreamEvent[], turnId: 
     ...(timestamp(run?.endedAt) !== undefined ? { endedAt: timestamp(run?.endedAt) } : {}),
     ...(error ? { failure: error } : {}),
     ...(retries.length ? { retries, retry: retries.at(-1) } : {}),
-    status: error ? "failed" : run?.status === "settled" ? "completed" : "running",
+    status: stepFailure ? "failed" : run?.status === "settled" ? "completed" : "running",
   };
 }
 export function reasoningContentForStep(events: readonly SessionStreamEvent[], turnId: string | undefined, stepIndex: number | undefined): string {
   if (!turnId) return "";
   const view = presentationSnapshot(events).view;
-  const selected = runs(view, { turnId }).filter((_run, index) => stepIndex === undefined || index === stepIndex);
+  const selected = runsForTurn(view, turnId).filter((_run, index) => stepIndex === undefined || index === stepIndex);
   const ids = new Set(selected.map((run) => run.runId));
   return [...parts(view, { turnId, kind: "reasoning" }).flatMap((part) => ids.has(part.runId) && typeof part.value === "string" ? [part.value] : []),
     ...contentPreviews(view).flatMap((part) => part.kind === "reasoning" && part.runId && ids.has(part.runId) ? [part.text] : [])].join("\n\n").trim();
@@ -266,7 +296,7 @@ export function reasoningContentForStep(events: readonly SessionStreamEvent[], t
 export function reasoningTiming(events: readonly SessionStreamEvent[], turnId: string | undefined, stepIndex: number | undefined): { readonly endedAt?: number; readonly startedAt?: number } {
   if (!turnId) return {};
   const view = presentationSnapshot(events).view;
-  const run = runs(view, { turnId })[stepIndex ?? 0];
+  const run = runsForTurn(view, turnId)[stepIndex ?? 0];
   const step = presentAgentStep(events, turnId, stepIndex ?? 0);
   const retryIndex = events.findLastIndex((event) => event.type === "model.retried" && event.data.runId === run?.runId);
   const completed = events.findLast((event, index) => index > retryIndex && event.type === "content.completed" && event.data.kind === "reasoning" && event.data.runId === run?.runId);
@@ -296,14 +326,20 @@ export function presentAgentTurn(message: EveMessage, events: readonly SessionSt
   const segment = eventsForAssistantSegment(message, events);
   const interactionIds = new Set(message.parts.flatMap((part) => part.type === "interaction"
     ? [part.interactionId] : part.type === "tool" && part.interaction ? [part.interaction.interactionId] : []));
-  const pending = unresolvedInputRequests(events, closedIds).filter((item) => interactionIds.has(item.interactionId));
-  const hasExecution = isLocallyInterruptedMessage(message) || message.parts.some((part) => part.type !== "text") || runs(view, { turnId }).length > 0 || pending.length > 0;
+  const pending = interactionIds.size
+    ? unresolvedInputRequests(events, closedIds).filter((item) => interactionIds.has(item.interactionId))
+    : [];
+  const turnRuns = runsForTurn(view, turnId);
+  const hasExecution = isLocallyInterruptedMessage(message) || message.parts.some((part) => part.type !== "text") || turnRuns.length > 0 || pending.length > 0;
   if (!hasExecution) return undefined;
   const showExecutionGroup = pending.length > 0 || message.parts.some((part) =>
     part.type === "interaction" || part.type === "tool" && part.kind !== "control",
   );
-  const replyIds = new Set(parts(view, { turnId }).filter((part) => part.kind === "text" && part.phase === "reply").map((part) => part.partId));
-  const finalPart = message.parts.findLast((part): part is Extract<EveMessagePart, { type: "text" }> => part.type === "text" && part.id !== undefined && replyIds.has(part.id));
+  const finalPart = message.parts.findLast((candidate): candidate is Extract<EveMessagePart, { type: "text" }> => {
+    if (candidate.type !== "text" || candidate.id === undefined) return false;
+    const content = part(view, candidate.id);
+    return content?.kind === "text" && content.phase === "reply" && turnRuns.some((run) => run.runId === content.runId);
+  });
   let ended = timestamp(owner?.endedAt);
   let status: AgentTurnStatus;
   if (isLocallyInterruptedMessage(message)) status = "cancelled";
@@ -336,6 +372,32 @@ export function syntheticMessageReceiptClientMessageId(event: Extract<SessionStr
 export function unresolvedInputRequests(events: readonly SessionStreamEvent[], closedIds: ReadonlySet<string> = new Set()): readonly Interaction[] {
   return openInteractions(presentationSnapshot(events).view).filter((item) => !closedIds.has(item.interactionId));
 }
+
+export function nextUnansweredApproval(
+  requests: readonly Interaction[],
+  events: readonly SessionStreamEvent[],
+): Interaction | undefined {
+  const approvals = requests.filter((item) => item.request.kind === "approval");
+  if (!approvals[0]?.answer) return approvals[0];
+
+  // Eve keeps every interaction in a batch open until the whole batch can
+  // settle. Its projected answer also includes submissions still under
+  // review, so advance the composer only on a live response admission.
+  const submitted = new Map<string, string>();
+  const admitted = new Set<string>();
+  for (const event of events) {
+    if (event.type === "response.submitted") {
+      submitted.set(event.data.responseId, event.data.interactionId);
+    } else if (event.type === "response.admitted") {
+      admitted.add(event.data.responseId);
+    } else if (event.type === "response.settled") {
+      admitted.delete(event.data.responseId);
+    }
+  }
+  const answered = new Set([...admitted].map((id) => submitted.get(id)));
+  return approvals.find((item) => !answered.has(item.interactionId));
+}
+
 export function hasUnresolvedInputRequests(events: readonly SessionStreamEvent[], closedIds: ReadonlySet<string> = new Set()): boolean { return unresolvedInputRequests(events, closedIds).length > 0; }
 export function hasSettledLatestTurn(events: readonly SessionStreamEvent[]): boolean {
   const view = presentationSnapshot(events).view;
@@ -378,25 +440,73 @@ export function presentSubagentSessions(events: readonly SessionStreamEvent[]): 
   }
   return [...sessions.values()];
 }
+function indexAssistantSegments(events: readonly SessionStreamEvent[]) {
+  const turnEvents = new Map<string, { event: SessionStreamEvent; index: number }[]>();
+  const turnStarts = new Map<string, number>();
+  const receipts = new Map<string, number>();
+  for (const [index, event] of events.entries()) {
+    const turnId = eventTurnId(event);
+    if (turnId) {
+      const entries = turnEvents.get(turnId) ?? [];
+      entries.push({ event, index });
+      turnEvents.set(turnId, entries);
+    }
+    if (event.type === "turn.started" && !turnStarts.has(event.data.turnId)) turnStarts.set(event.data.turnId, index);
+    if (event.type === "delivery.consumed") {
+      const id = `${event.data.deliveryId}:user`;
+      if (!receipts.has(id)) receipts.set(id, index);
+    }
+  }
+
+  // Eve's row order determines steering boundaries, even when multiple
+  // deliveries precede the first committed assistant content.
+  const messages = presentationSnapshot(events).messages;
+  const previousUser = new Map<string, string>();
+  const nextUser = new Map<string, string>();
+  const boundaries = new Map<string, { start?: number; end?: number }>();
+  for (const message of messages) {
+    const turnId = message.metadata?.turnId;
+    if (!turnId) continue;
+    const id = previousUser.get(turnId);
+    boundaries.set(message.id, { start: id ? receipts.get(id) : undefined });
+    if (message.role === "user") previousUser.set(turnId, message.id);
+  }
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index]!;
+    const turnId = message.metadata?.turnId;
+    if (!turnId) continue;
+    const id = nextUser.get(turnId);
+    if (id) boundaries.get(message.id)!.end = receipts.get(id);
+    if (message.role === "user") nextUser.set(turnId, message.id);
+  }
+  return { boundaries, turnEvents, turnStarts };
+}
+
+const assistantSegments = new WeakMap<readonly SessionStreamEvent[], {
+  readonly length: number;
+  readonly last: SessionStreamEvent | undefined;
+  readonly index: ReturnType<typeof indexAssistantSegments>;
+}>();
+
 export function eventsForAssistantSegment(message: EveMessage, events: readonly SessionStreamEvent[]): { readonly events: readonly SessionStreamEvent[]; readonly settledAt?: number } {
   const turnId = message.metadata?.turnId;
   if (!turnId) return { events: [] };
-  // Read boundaries from Eve's ordered rows. Before any assistant content is
-  // committed, several deliveries can precede the root assistant row; its id
-  // alone does not identify which receipt immediately precedes it. The app
-  // may also retain an optimistic id for that root during admission.
-  const messages = presentationSnapshot(events).messages;
-  let index = messages.findIndex((item) => item.id === message.id);
-  if (index < 0) index = messages.findIndex((item) => item.id === `${turnId}:assistant`);
-  const previousUser = messages.slice(0, index < 0 ? 0 : index).findLast((item) => item.role === "user" && item.metadata?.turnId === turnId);
-  const nextUser = index < 0 ? undefined : messages.slice(index + 1).find((item) => item.role === "user" && item.metadata?.turnId === turnId);
-  const receiptIndex = (user: EveMessage | undefined) => user ? events.findIndex((event) =>
-    event.type === "delivery.consumed" && `${event.data.deliveryId}:user` === user.id,
-  ) : -1;
-  const receipt = receiptIndex(previousUser);
-  const start = receipt >= 0 ? receipt : events.findIndex((event) => event.type === "turn.started" && event.data.turnId === turnId);
-  const next = receiptIndex(nextUser);
-  return { events: events.slice(Math.max(0, start), next < 0 ? undefined : next).filter((event) => eventTurnId(event) === turnId), ...(next >= 0 ? { settledAt: eventTimestamp(events[next]) } : {}) };
+  let cached = assistantSegments.get(events);
+  const last = events.at(-1);
+  if (!cached || cached.length !== events.length || cached.last !== last) {
+    cached = { length: events.length, last, index: indexAssistantSegments(events) };
+    assistantSegments.set(events, cached);
+  }
+  const { boundaries, turnEvents, turnStarts } = cached.index;
+  const boundary = boundaries.get(message.id) ?? boundaries.get(`${turnId}:assistant`);
+  const start = boundary?.start ?? turnStarts.get(turnId) ?? 0;
+  const end = boundary?.end;
+  return {
+    events: (turnEvents.get(turnId) ?? []).flatMap(({ event, index }) =>
+      index >= start && (end === undefined || index < end) ? [event] : [],
+    ),
+    ...(end !== undefined ? { settledAt: eventTimestamp(events[end]) } : {}),
+  };
 }
 
 /** Visible output includes tool input previews before a call is committed. */
@@ -414,7 +524,7 @@ export function withThinkingPlaceholder(message: EveMessage, events: readonly Se
   const turnId = message.metadata?.turnId;
   if (!turnId || message.metadata?.status !== "streaming" || isLocallyInterruptedMessage(message)) return message.parts;
   const view = presentationSnapshot(events).view;
-  const steps = runs(view, { turnId });
+  const steps = runsForTurn(view, turnId);
   const stepIndex = steps.length - 1;
   const run = steps[stepIndex];
   if (!run || run.status === "settled" || message.parts.some((part) => part.type === "reasoning" && part.stepIndex === stepIndex)) return message.parts;

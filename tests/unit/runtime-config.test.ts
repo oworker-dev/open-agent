@@ -13,11 +13,12 @@ import {
 } from "../../lib/agent-runtime-config.ts";
 import { readAgentModelMaxOutputTokens } from "../../lib/agent-profile.ts";
 import { definePublishedSkill } from "../../agent/lib/published-skill.ts";
+import { resolveAgentModelContextWindow } from "../../agent/lib/runtime-config.ts";
 import { createAgentUiConfig } from "../../lib/agent-ui-config.ts";
 
 test("standalone defaults expose the GPT-6 family and select GPT-6.1 Sol", () => {
   assert.equal(DEFAULT_AGENT_RUNTIME_CONFIG.defaultModelId, "gpt-6.1-sol");
-  assert.equal(DEFAULT_AGENT_RUNTIME_CONFIG.models[0]?.contextWindowTokens, 1_050_000);
+  assert.equal(DEFAULT_AGENT_RUNTIME_CONFIG.models[0]?.contextWindowTokens, 256_000);
   assert.equal(DEFAULT_AGENT_RUNTIME_CONFIG.models[0]?.maxOutputTokens, 128_000);
   assert.deepEqual(
     DEFAULT_AGENT_RUNTIME_CONFIG.models.map((model) => model.id),
@@ -40,6 +41,7 @@ test("standalone defaults expose the GPT-6 family and select GPT-6.1 Sol", () =>
 test("GPT-6 model options preserve model-specific reasoning capabilities", () => {
   const ui = createAgentUiConfig();
   assert.equal(ui.defaultPreferences.modelId, "gpt-6.1-sol");
+  assert.equal(ui.models.find((model) => model.id === "gpt-6.1-sol")?.contextWindowTokens, 256_000);
   assert.deepEqual(
     ui.models.find((model) => model.id === "gpt-6.1-sol")?.reasoningLevels,
     ["low", "medium", "high", "xhigh", "max"],
@@ -49,6 +51,28 @@ test("GPT-6 model options preserve model-specific reasoning capabilities", () =>
     ["none", "low", "medium", "high", "xhigh", "max"],
   );
   assert.deepEqual(ui.reasoningLevels, ["low", "medium", "high", "xhigh", "max", "none"]);
+});
+
+test("resumed standalone sessions use the displayed deployment window while host snapshots retain theirs", () => {
+  const deployment = DEFAULT_AGENT_RUNTIME_CONFIG;
+  const previousModel = { ...deployment.models[0]!, contextWindowTokens: 1_050_000 };
+  const standalone = { authenticator: "standalone-cookie" };
+  const host = { authenticator: "host-jwt" };
+  assert.equal(resolveAgentModelContextWindow(
+    { session: { auth: { initiator: standalone, current: null } } },
+    previousModel,
+    deployment,
+  ), 256_000);
+  assert.equal(resolveAgentModelContextWindow(
+    { session: { auth: { initiator: host, current: host } } },
+    previousModel,
+    deployment,
+  ), 1_050_000);
+  assert.equal(resolveAgentModelContextWindow(
+    { session: { auth: { initiator: standalone, current: standalone } } },
+    { ...previousModel, providerModelId: "previous-provider-model" },
+    deployment,
+  ), 1_050_000);
 });
 
 test("default model output budget stays bounded while the catalog records provider capability", () => {

@@ -120,6 +120,10 @@ export function AgentSecondaryView({
   const consumedDeliverableRequestId = useRef<number | undefined>(undefined);
   const consumedChildRequestId = useRef<number | undefined>(undefined);
   const activeTab = openTabs.find((candidate) => candidate.id === activeTabId);
+  const selectedDeliverable = activeTab?.kind === "deliverable" ? activeTab.deliverable : undefined;
+  const currentDeliverable = selectedDeliverable && deliverables?.find(
+    (item) => item.kind === selectedDeliverable.kind && item.id === selectedDeliverable.id,
+  );
   const tabTitle = (contentTab: AgentSecondaryContentTab) => contentTab.kind === "child"
     ? children.find((child) => child.childSessionId === contentTab.sessionId)?.nickname ?? contentTab.title
     : contentTab.title;
@@ -275,8 +279,8 @@ export function AgentSecondaryView({
         </>
       ) : activeTab?.kind === "child" ? (
         <div className="flex min-h-0 flex-1 flex-col">{childContent ?? <EmptyState label={isZh ? "子代理会话不可用" : "Sub-agent session unavailable"} />}</div>
-      ) : activeTab?.kind === "deliverable" ? (
-        <DeliverablePreview assetUrl={assetUrl} deliverable={activeTab.deliverable} locale={locale} />
+      ) : selectedDeliverable ? (
+        <DeliverablePreview assetUrl={assetUrl} deliverable={currentDeliverable ?? selectedDeliverable} locale={locale} />
       ) : null}
     </aside>
   );

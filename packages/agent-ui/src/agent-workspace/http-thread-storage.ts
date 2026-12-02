@@ -49,6 +49,13 @@ export class AgentThreadStorageHttpError extends Error {
   }
 }
 
+export class AgentThreadStorageTimeoutError extends Error {
+  constructor() {
+    super("The Agent history response exceeded the read deadline.");
+    this.name = "AgentThreadStorageTimeoutError";
+  }
+}
+
 export function createHttpAgentThreadStorage(
   options: HttpAgentThreadStorageOptions,
 ): AgentThreadStorage {
@@ -137,14 +144,14 @@ export function createHttpAgentThreadStorage(
     },
     async loadThreadWindow(storageKey, threadId, windowOptions = {}) {
       preferredThreadId = threadId;
-      const query: Record<string, string> = { eventWindow: "1", threadId };
+      const query: Record<string, string> = { compact: "1", eventWindow: "1", projection: "1", threadId };
       if (windowOptions.before !== undefined) query.eventBefore = String(windowOptions.before);
       if (windowOptions.limit !== undefined) query.eventLimit = String(windowOptions.limit);
       const { response, body } = await request(
         fetchImplementation,
         options,
-        collectionUrl(endpoint, storageKey, query),
-        { requestTimeoutMs, readRetryLimit },
+        collectionUrl(endpoint, storageKey, query, windowOptions.inlineToolOutputs),
+        { requestTimeoutMs, readRetryLimit, signal: windowOptions.signal },
         readThreadWindowResponse,
       );
       await requireOk(response);
@@ -161,14 +168,17 @@ export function createHttpAgentThreadStorage(
       const hydrated = withoutSummaryHydration(parsedThread);
       const baseline = baselines.get(storageKey);
       const baselineThread = baseline?.threads.find((thread) => thread.id === hydrated.id);
+      const readingEarlier = windowOptions.before !== undefined;
+      if (readingEarlier && (!baselineThread || baselineThread.session.sessionId !== hydrated.session.sessionId)) {
+        return { thread: hydrated, window: body.eventWindow };
+      }
       const baselineEvents = baselineThread?.events ?? [];
       baselines.set(storageKey, {
         ...(baseline?.activeThreadId ? { activeThreadId: baseline.activeThreadId } : {}),
         threads: [
           ...(baseline?.threads ?? []).filter((thread) => thread.id !== hydrated.id),
           {
-            ...hydrated,
-            transcriptWindow: body.eventWindow,
+            ...(readingEarlier && baselineThread ? baselineThread : { ...hydrated, transcriptWindow: body.eventWindow }),
             // Keep previously fetched pages in the optimistic baseline so a
             // metadata checkpoint never mistakes a prepend for a truncation.
             events: mergeThreadEventSnapshots(baselineEvents, hydrated.events),
@@ -176,8 +186,19 @@ export function createHttpAgentThreadStorage(
         ],
         version: AGENT_THREAD_STORAGE_VERSION,
       });
-      revisions.set(storageKey, body.revision as number);
+      if (!readingEarlier) revisions.set(storageKey, body.revision as number);
       return { thread: hydrated, window: body.eventWindow };
+    },
+    async loadToolOutput(storageKey, threadId, eventId, callId, signal) {
+      const { response, body } = await request(
+        fetchImplementation, options,
+        collectionUrl(endpoint, storageKey, { view: "tool-output", threadId, callId, eventId }),
+        { requestTimeoutMs, readRetryLimit, signal },
+        async (response) => await response.json() as { output: unknown },
+      );
+      await requireOk(response);
+      if (!body || !Object.hasOwn(body, "output")) throw new Error("The Agent tool result is unavailable.");
+      return body;
     },
     async repairThread(storageKey, threadId) {
       preferredThreadId = threadId;
@@ -232,6 +253,10 @@ export function createHttpAgentThreadStorage(
       // request body that was already sent.
       const savedCollection = snapshotCollection(collection);
       const patch = createCollectionPatch(baseline, savedCollection);
+      if (savedCollection.threads.some((thread) => thread.transcriptWindow) &&
+          patch.activeThreadId === (baseline.activeThreadId ?? null) &&
+          patch.deletedThreadIds.length === 0 && patch.eventAppends.length === 0 &&
+          patch.upsertThreads.length === 0) return;
       const { response } = await request(
         fetchImplementation,
         options,
@@ -262,7 +287,7 @@ export function createHttpAgentThreadStorage(
       // the raw (incomplete) browser snapshot here would cause every following
       // checkpoint to rediscover the same history as missing and could make a
       // later edit replace the wrong prefix.
-      baselines.set(storageKey, baselineAfterPatch(baseline, savedCollection, patch));
+      baselines.set(storageKey, baselineAfterPatch(baselines.get(storageKey) ?? baseline, savedCollection, patch));
     },
   };
 }
@@ -386,18 +411,25 @@ function createCollectionPatch(
     const unseen = mergeThreadEventSnapshots(previous.events, thread.events)
       .filter((event) => !previousIds.has(eventIdentity(event)));
     if (unseen.length > 0) eventAppends.push({ events: unseen, threadId: thread.id });
-    return [withoutTranscriptWindow({ ...thread, events: [], hydration: "summary" as const })];
+    const metadata = threadCheckpointMetadata(thread);
+    if (thread.transcriptWindow && unseen.length === 0) {
+      const priorMetadata = threadCheckpointMetadata(previous);
+      const fields = new Set([...Object.keys(metadata), ...Object.keys(priorMetadata)]) as Set<keyof AgentThread>;
+      if ([...fields].every((key) => JSON.stringify(metadata[key]) === JSON.stringify(priorMetadata[key]))) return [];
+    }
+    return [metadata];
   });
   return {
     activeThreadId: collection.activeThreadId ?? null,
     deletedThreadIds: baseline.threads.flatMap((thread) => nextIds.has(thread.id) ? [] : [thread.id]),
     eventAppends,
-    upsertThreads: upsertThreads.filter((thread) => {
-      const previous = previousThreads.get(thread.id);
-      return !previous || previous !== thread || eventAppends.some((append) => append.threadId === thread.id);
-    }),
+    upsertThreads,
     version: collection.version,
   };
+}
+
+function threadCheckpointMetadata(thread: AgentThread): AgentThread {
+  return withoutTranscriptWindow({ ...thread, events: [], hydration: "summary" });
 }
 
 function withoutTranscriptWindow(thread: AgentThread): AgentThread {
@@ -427,8 +459,11 @@ async function request<T = never>(
   const { readRetryLimit: _readRetryLimit, requestTimeoutMs: _requestTimeoutMs, ...requestInit } = init ?? {};
   let attempt = 0;
   for (;;) {
+    const callerSignal = requestInit.signal;
+    callerSignal?.throwIfAborted();
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    const timeout = setTimeout(() => controller.abort(new AgentThreadStorageTimeoutError()), timeoutMs);
+    let delayHeader: string | undefined;
     try {
       const response = await fetchImplementation(url, {
         ...requestInit,
@@ -437,31 +472,23 @@ async function request<T = never>(
           ...requestInit.headers,
           ...(accessToken ? { authorization: `Bearer ${accessToken}` } : {}),
         },
-        signal: controller.signal,
+        signal: callerSignal ? AbortSignal.any([callerSignal, controller.signal]) : controller.signal,
       });
       if (attempt >= retryLimit || !isRetryableReadStatus(response.status)) {
-        if (read && response.ok) {
-          try {
-            return { body: await read(response), response };
-          } catch (error) {
-            if (attempt >= retryLimit || !isRetryableReadError(error)) throw error;
-            attempt += 1;
-            await sleepWithRetryAfter(undefined, attempt);
-            continue;
-          }
-        }
+        if (read && response.ok) return { body: await read(response), response };
         return { response };
       }
       await response.body?.cancel().catch(() => undefined);
-      attempt += 1;
-      await sleepWithRetryAfter(response.headers.get("retry-after"), attempt);
+      delayHeader = response.headers.get("retry-after") ?? undefined;
     } catch (error) {
-      if (attempt >= retryLimit || !isRetryableReadError(error)) throw error;
-      attempt += 1;
-      await sleepWithRetryAfter(undefined, attempt);
+      callerSignal?.throwIfAborted();
+      const failure = controller.signal.aborted ? controller.signal.reason : error;
+      if (attempt >= retryLimit || !isRetryableReadError(failure)) throw failure;
     } finally {
       clearTimeout(timeout);
     }
+    attempt += 1;
+    await sleepWithRetryAfter(delayHeader, attempt);
   }
 }
 
@@ -498,7 +525,7 @@ function isRetryableReadError(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
   // A truncated chunked body can surface as TypeError in fetch implementations
   // or SyntaxError when response.json() sees an incomplete JSON document.
-  return error instanceof TypeError || error instanceof SyntaxError ||
+  return error instanceof AgentThreadStorageTimeoutError || error instanceof TypeError || error instanceof SyntaxError ||
     error.name === "AbortError" || error.name === "TimeoutError";
 }
 
@@ -571,10 +598,12 @@ function collectionUrl(
   endpoint: string,
   storageKey: string,
   query?: Readonly<Record<string, string>>,
+  inlineToolOutputs?: readonly string[],
 ): string {
   const url = `${endpoint}/${encodeURIComponent(storageKey)}`;
   if (!query) return url;
   const search = new URLSearchParams(query);
+  for (const name of inlineToolOutputs ?? []) search.append("inlineToolOutput", name);
   return `${url}?${search.toString()}`;
 }
 

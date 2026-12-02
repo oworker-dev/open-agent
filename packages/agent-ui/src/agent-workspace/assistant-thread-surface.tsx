@@ -13,6 +13,7 @@ import {
 import type { Attachment as AssistantAttachment, CompleteAttachment } from "@assistant-ui/react";
 import { LexicalComposerInput, type DirectiveChipProps } from "@assistant-ui/react-lexical";
 import type { SessionStreamEvent } from "eve/client";
+import { runs } from "eve/events";
 import type { EveMessage } from "eve/react";
 import {
   ArrowDownIcon,
@@ -37,7 +38,7 @@ import {
   WifiIcon,
   XIcon,
 } from "lucide-react";
-import { type FormEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Component, memo, type FormEvent, type ReactNode, useContext, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ComposerTriggerPopover } from "../assistant-ui/composer-trigger-popover.js";
 import { copyText } from "../assistant-ui/copy-text.js";
 import { ContextDisplay } from "../assistant-ui/context-display.js";
@@ -60,25 +61,27 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "../ui/dropdown-menu.js";
-import { AgentMessage, type AgentInputResponse } from "./agent-message.js";
-import { classifyAgentFailure, presentAgentTurn, type AgentTurnFailure } from "./turn-presentation.js";
-import type { AgentComposerDraftRestore, AgentExecutionMode, AgentModelOption, AgentPromptMenuItem, AgentSessionDeliverable, AgentThreadPreferences } from "./contracts.js";
+import { AgentMessage, ContextCompactionNotices, type AgentInputResponse } from "./agent-message.js";
+import { placeContextCompactions, type ContextCompaction } from "./context-compaction.js";
+import { classifyAgentFailure, isLocallyInterruptedMessage, presentAgentTurn, presentationSnapshot, type AgentTurnFailure } from "./turn-presentation.js";
+import type { AgentAssetUpload, AgentComposerDraftRestore, AgentExecutionMode, AgentModelOption, AgentPromptMenuItem, AgentSessionDeliverable, AgentThreadPreferences } from "./contracts.js";
 import type { AgentLocale, AgentMessages } from "./i18n.js";
 import type { AgentUsageSummary } from "./usage.js";
 import { useAssetDownload, useAssetText } from "./asset-preview.js";
 import { useTaskScrollAnchor } from "./use-task-scroll-anchor.js";
 import { receivedClientMessageId } from "./thread-storage.js";
 import { AgentHistoryLoading } from "./history-loading.js";
+import { AgentHostPresentationContext } from "./host-presentation.js";
+import { AgentToolRenderersContext } from "./tool-renderers.js";
 import { AttachmentFileIcon, AttachmentImagePreview } from "./attachment-preview.js";
 
 export type AgentCancellationState = "idle" | "requested" | "cancelling";
 
-export type AgentApprovalTakeover = {
-  readonly input?: unknown;
-  readonly requestId: string;
-  readonly prompt: string;
-  readonly toolName: string;
-};
+export type AgentApprovalTakeover = import("./contracts.js").AgentApprovalRequest;
+
+const NO_CLOSED_INPUTS: ReadonlySet<string> = new Set();
+const AUTOMATIC_HISTORY_PAGE_LIMIT = 2;
+const ignoreInput = () => undefined;
 
 export function AssistantThreadSurface({
   assetUrl,
@@ -94,13 +97,16 @@ export function AssistantThreadSurface({
   eveMessages,
   fallbackStartedAt,
   historyHasMore = false,
+  historyLoadError,
   historyLoading = false,
+  historyNeedsMessages = false,
   historyStartIndex,
   inputDisabled,
   isBusy,
   isRestoring = false,
   scrollToBottomOnInitialize = true,
   scrollToBottomOnThreadSwitch = true,
+  sessionId,
   sessionTerminal,
   sessionSettled,
   messageEditingAllowed,
@@ -123,6 +129,7 @@ export function AssistantThreadSurface({
   runtimeFailure,
   runtimeRetry,
   usage,
+  welcome,
 }: {
   readonly assetUrl?: (assetId: string) => string;
   readonly approvalTakeover?: AgentApprovalTakeover;
@@ -137,7 +144,9 @@ export function AssistantThreadSurface({
   readonly eveMessages: readonly EveMessage[];
   readonly fallbackStartedAt?: number;
   readonly historyHasMore?: boolean;
+  readonly historyLoadError?: string;
   readonly historyLoading?: boolean;
+  readonly historyNeedsMessages?: boolean;
   readonly historyStartIndex?: number;
   /** Locks the main composer without disabling assistant-ui's edit composer. */
   readonly inputDisabled?: boolean;
@@ -149,6 +158,7 @@ export function AssistantThreadSurface({
   readonly scrollToBottomOnThreadSwitch?: boolean;
   /** True when Eve has durably completed or failed the current session. */
   readonly sessionTerminal?: boolean;
+  readonly sessionId?: string;
   /** Authoritative Eve session boundary; overrides a stale local hook state. */
   readonly sessionSettled?: boolean;
   readonly messageEditingAllowed: boolean;
@@ -162,7 +172,7 @@ export function AssistantThreadSurface({
   readonly onDraftRestoreConsumed: (id: string) => void;
   readonly onOpenDeliverable?: (deliverable: AgentSessionDeliverable) => void;
   readonly onOpenSubagent?: (sessionId: string) => void;
-  readonly onLoadEarlier?: () => void | Promise<void>;
+  readonly onLoadEarlier?: (beforeInsert: () => void) => void | Promise<void>;
   readonly onPreferencesChange: (preferences: AgentThreadPreferences) => void;
   readonly onRetryRuntimeError?: () => void;
   readonly preferences: AgentThreadPreferences;
@@ -176,6 +186,7 @@ export function AssistantThreadSurface({
     readonly maximum: number;
   };
   readonly usage: AgentUsageSummary;
+  readonly welcome?: import("./contracts.js").AgentWorkspaceWelcome;
 }) {
   // Entering assistant-ui's edit composer changes the external message store
   // before our edit callback runs. Suppress mount/switch scrolling for that
@@ -186,6 +197,7 @@ export function AssistantThreadSurface({
   const viewportRef = useRef<HTMLDivElement>(null);
   const historyRequestInFlightRef = useRef(false);
   const pendingHistoryAnchorRef = useRef<{
+    readonly firstMessageId?: string;
     readonly messageId?: string;
     readonly messageOffsetTop?: number;
     readonly scrollHeight: number;
@@ -198,7 +210,12 @@ export function AssistantThreadSurface({
     () => new Map(eveMessages.map((message) => [message.id, message])),
     [eveMessages],
   );
-  const lastAssistantMessageId = [...eveMessages].reverse().find((message) => message.role === "assistant")?.id;
+  const lastAssistant = eveMessages.findLast((message) => message.role === "assistant");
+  const lastAssistantMessageId = lastAssistant?.id;
+  const liveTurnId = lastAssistant?.metadata?.turnId;
+  const toolRenderers = useContext(AgentToolRenderersContext);
+  const historyEvents = useHistoryEvents(events, isBusy ? liveTurnId : undefined);
+  const compactions = useMemo(() => placeContextCompactions(events, eveMessages), [events, eveMessages]);
   const latestMessage = eveMessages.at(-1);
   const latestUserId = eveMessages.findLast((message) => message.role === "user")?.id;
   const latestUserReceipt = events.findLast((event) => event.type === "delivery.consumed"
@@ -208,7 +225,7 @@ export function AssistantThreadSurface({
   const userKey = latestUserReceipt?.type === "delivery.consumed"
     ? `${receivedClientMessageId(latestUserReceipt) ?? latestUserReceipt.data.deliveryId}:user`
     : latestUserId;
-  const { contentRef, reserveRef, resumeBottomFollow } = useTaskScrollAnchor({
+  const { contentRef, reserveRef, pauseBottomFollow, resumeBottomFollow } = useTaskScrollAnchor({
     hasExecutionGroup: latestMessage?.role === "assistant"
       && Boolean(presentAgentTurn(latestMessage, events, closedInputRequestIds)?.showExecutionGroup),
     isBusy,
@@ -226,43 +243,60 @@ export function AssistantThreadSurface({
       (part.type === "tool" && part.interaction?.status === "open") || (part.type === "interaction" && part.status === "open"),
     ),
   );
+  // Keep the edit affordance on the latest rendered user row only.
+  const canEditLatest = messageEditingAllowed && !isBusy && !sessionTerminal && sessionSettled !== false;
 
-  const loadEarlierNearTop = useCallback(() => {
+  const loadEarlier = useCallback(() => {
     const viewport = viewportRef.current;
     if (
       !viewport || !historyHasMore || historyLoading ||
       historyRequestInFlightRef.current || !onLoadEarlier ||
       historyStartIndex === undefined
     ) return;
-    const viewportTop = viewport.getBoundingClientRect().top;
-    const visibleMessage = [...viewport.querySelectorAll<HTMLElement>("[data-message-id]")].find((element) =>
-      element.getBoundingClientRect().bottom > viewportTop,
-    );
     historyRequestInFlightRef.current = true;
-    pendingHistoryAnchorRef.current = {
-      ...(visibleMessage?.dataset.messageId
-        ? {
-            messageId: visibleMessage.dataset.messageId,
-            messageOffsetTop: visibleMessage.getBoundingClientRect().top - viewportTop,
-          }
-        : {}),
-      scrollHeight: viewport.scrollHeight,
-      scrollTop: viewport.scrollTop,
-      startIndex: historyStartIndex,
-    };
     void Promise.resolve()
-      .then(onLoadEarlier)
+      .then(() => onLoadEarlier(() => {
+        pendingHistoryAnchorRef.current = undefined;
+        const currentViewport = viewportRef.current;
+        if (historyNeedsMessages || currentViewport !== viewport ||
+            viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <= 1) return;
+        const viewportTop = viewport.getBoundingClientRect().top;
+        const messageRows = [...viewport.querySelectorAll<HTMLElement>("[data-message-id]")];
+        const visibleMessage = messageRows.find((element) =>
+          element.getBoundingClientRect().bottom > viewportTop,
+        );
+        pauseBottomFollow();
+        pendingHistoryAnchorRef.current = {
+          firstMessageId: messageRows[0]?.dataset.messageId,
+          messageId: visibleMessage?.dataset.messageId,
+          messageOffsetTop: visibleMessage ? visibleMessage.getBoundingClientRect().top - viewportTop : undefined,
+          scrollHeight: viewport.scrollHeight,
+          scrollTop: viewport.scrollTop,
+          startIndex: historyStartIndex,
+        };
+      }))
       .catch(() => undefined)
       .finally(() => {
         historyRequestInFlightRef.current = false;
       });
-  }, [historyHasMore, historyLoading, historyStartIndex, onLoadEarlier]);
+  }, [historyHasMore, historyLoading, historyNeedsMessages, historyStartIndex, onLoadEarlier, pauseBottomFollow]);
+
+  const automaticHistoryPages = useRef(new Set<number>());
+  const incompleteHistory = historyNeedsMessages && historyHasMore && onLoadEarlier !== undefined;
+  const autoLoadEarlier = incompleteHistory && !historyLoadError && historyStartIndex !== undefined &&
+    automaticHistoryPages.current.size < AUTOMATIC_HISTORY_PAGE_LIMIT;
+  useEffect(() => {
+    if (!autoLoadEarlier || historyLoading || historyStartIndex === undefined ||
+        automaticHistoryPages.current.has(historyStartIndex)) return;
+    automaticHistoryPages.current.add(historyStartIndex);
+    loadEarlier();
+  }, [autoLoadEarlier, historyLoading, historyStartIndex, loadEarlier]);
 
   const handleViewportScroll = useCallback(() => {
     const viewport = viewportRef.current;
-    if (!viewport || viewport.scrollTop > 240) return;
-    loadEarlierNearTop();
-  }, [loadEarlierNearTop]);
+    if (!viewport || viewport.scrollTop > 240 || incompleteHistory || historyLoadError) return;
+    loadEarlier();
+  }, [historyLoadError, incompleteHistory, loadEarlier]);
 
   useLayoutEffect(() => {
     const anchor = pendingHistoryAnchorRef.current;
@@ -273,20 +307,17 @@ export function AssistantThreadSurface({
     const restore = () => {
       const currentViewport = viewportRef.current;
       if (!currentViewport) return;
-      const currentMessage = anchor.messageId
-        ? [...currentViewport.querySelectorAll<HTMLElement>("[data-message-id]")].find((element) =>
-            element.dataset.messageId === anchor.messageId,
-          )
-        : undefined;
-      const pageRendered = currentViewport.scrollHeight > anchor.scrollHeight;
-      if (pageRendered && currentMessage && anchor.messageOffsetTop !== undefined) {
-        const nextOffsetTop = currentMessage.getBoundingClientRect().top - currentViewport.getBoundingClientRect().top;
-        currentViewport.scrollTop += nextOffsetTop - anchor.messageOffsetTop;
-        pendingHistoryAnchorRef.current = undefined;
-        return;
-      }
-      if (pageRendered) {
-        currentViewport.scrollTop = anchor.scrollTop + (currentViewport.scrollHeight - anchor.scrollHeight);
+      const messageRows = [...currentViewport.querySelectorAll<HTMLElement>("[data-message-id]")];
+      // The loading indicator, tools and streamed content can change height
+      // before the prepended message rows have reached the DOM.
+      if (messageRows.length > 0 && messageRows[0]?.dataset.messageId !== anchor.firstMessageId) {
+        const currentMessage = messageRows.find((element) => element.dataset.messageId === anchor.messageId);
+        if (currentMessage && anchor.messageOffsetTop !== undefined) {
+          const nextOffsetTop = currentMessage.getBoundingClientRect().top - currentViewport.getBoundingClientRect().top;
+          currentViewport.scrollTop += nextOffsetTop - anchor.messageOffsetTop;
+        } else {
+          currentViewport.scrollTop = anchor.scrollTop + (currentViewport.scrollHeight - anchor.scrollHeight);
+        }
         pendingHistoryAnchorRef.current = undefined;
         return;
       }
@@ -321,42 +352,68 @@ export function AssistantThreadSurface({
         data-slot="thread-viewport"
         role="log"
       >
-        {historyLoading ? (
-          <div className="pointer-events-none absolute left-1/2 top-2 z-10 -translate-x-1/2 text-muted-foreground" data-agent-history-loading role="status">
-            <LoaderCircleIcon className="size-4 animate-spin" />
-            <span className="sr-only">{locale === "zh-CN" ? "正在加载更早消息" : "Loading earlier messages"}</span>
+        {(historyHasMore && onLoadEarlier) || historyLoadError ? (
+          <div className="mx-auto flex w-full max-w-(--thread-max-width) flex-col items-center gap-2 py-4 text-sm text-muted-foreground">
+            {historyLoading || autoLoadEarlier ? (
+              <div className="flex items-center gap-2" data-agent-history-loading role="status">
+                <LoaderCircleIcon className="size-4 animate-spin" />
+                {messages.loadingEarlierHistory}
+              </div>
+            ) : (
+              <>
+                {historyLoadError ? <p role="alert">{historyLoadError}</p> : null}
+                <Button onClick={loadEarlier} size="sm" type="button" variant="outline">
+                  {historyLoadError ? messages.retryEarlierHistory : messages.loadEarlierHistory}
+                </Button>
+              </>
+            )}
           </div>
         ) : null}
         <div ref={contentRef} className="mx-auto mb-14 flex w-full shrink-0 max-w-(--thread-max-width) flex-col gap-y-6 empty:hidden">
           <ThreadPrimitive.Messages>
-            {({ message }) => message.composer.isEditing ? (
-              <EditMessage messages={messages} />
-            ) : message.role === "user" ? (
-              <UserMessage isBusy={isBusy} messages={messages} messageEditingAllowed={messageEditingAllowed} sessionTerminal={sessionTerminal} sessionSettled={sessionSettled} />
-          ) : (
-            <AssistantMessage
-              assetUrl={assetUrl}
-              canRespond={!runtimeDisabled && (!isBusy || canRespondToInputRequest)}
-              events={events}
-              fallbackStartedAt={fallbackStartedAt}
-              // A terminal/retry error replaces the live thinking placeholder;
-              // keeping it mounted leaves an empty execution shell in the row.
-              isStreaming={isBusy && !runtimeError && message.id === lastAssistantMessageId}
-              locale={locale}
-              message={eveMessagesById.get(message.id)}
-              messages={messages}
-              onInputResponses={onInputResponses}
-              onCloseInputRequest={onCloseInputRequest}
-              onOpenDeliverable={onOpenDeliverable}
-              onOpenSubagent={onOpenSubagent}
-              closedInputRequestIds={closedInputRequestIds}
-              onRetryRuntimeError={onRetryRuntimeError}
-              runtimeError={message.id === lastAssistantMessageId ? runtimeError : undefined}
-              runtimeFailure={message.id === lastAssistantMessageId ? runtimeFailure : undefined}
-              runtimeRetry={message.id === lastAssistantMessageId ? runtimeRetry : undefined}
-              />
-          )}
+            {({ message }) => {
+              if (message.role === "user") {
+                return (
+                  <>
+                    <ContextCompactionNotices messages={messages} notices={compactions.beforeUser.get(message.id)} />
+                    {message.composer.isEditing ? <EditMessage messages={messages} />
+                      : <UserMessage canEdit={canEditLatest && message.id === renderedUserId} messages={messages} />}
+                    <ContextCompactionNotices messages={messages} notices={compactions.afterUser.get(message.id)} />
+                  </>
+                );
+              }
+              const row = eveMessagesById.get(message.id);
+              const isLast = message.id === lastAssistantMessageId;
+              // A terminal/retry error replaces the live thinking placeholder.
+              const isStreaming = isBusy && !runtimeError && isLast;
+              const historical = !toolRenderers && !isLast && canReuseHistory(row, liveTurnId);
+              return (
+                <AssistantMessage
+                  assetUrl={assetUrl}
+                  canRespond={!historical && !runtimeDisabled && (!isBusy || canRespondToInputRequest)}
+                  closedInputRequestIds={historical ? NO_CLOSED_INPUTS : closedInputRequestIds}
+                  contextCompactions={compactions.beforeReply.get(message.id)}
+                  events={historical ? historyEvents : events}
+                  fallbackStartedAt={fallbackStartedAt}
+                  isStreaming={isStreaming}
+                  locale={locale}
+                  message={row}
+                  messages={messages}
+                  onCloseInputRequest={historical ? ignoreInput : onCloseInputRequest}
+                  onInputResponses={historical ? ignoreInput : onInputResponses}
+                  onOpenDeliverable={onOpenDeliverable}
+                  onOpenSubagent={onOpenSubagent}
+                  onRetryRuntimeError={isLast && runtimeError ? onRetryRuntimeError : undefined}
+                  runtimeError={isLast ? runtimeError : undefined}
+                  runtimeFailure={isLast ? runtimeFailure : undefined}
+                  runtimeRetry={isLast ? runtimeRetry : undefined}
+                  sessionId={sessionId}
+                  historical={historical}
+                />
+              );
+            }}
           </ThreadPrimitive.Messages>
+          <ContextCompactionNotices messages={messages} notices={compactions.tail} />
           {runtimeError && !lastAssistantMessageId ? (
             <RuntimeErrorMessage
               locale={locale}
@@ -371,7 +428,7 @@ export function AssistantThreadSurface({
         <div aria-hidden="true" className="shrink-0" data-slot="task-scroll-reserve" ref={reserveRef} />
 
         <ThreadPrimitive.Empty>
-          {isRestoring ? <AgentHistoryLoading locale={locale} /> : !isBusy && !runtimeError ? <AssistantEmptyState messages={messages} /> : null}
+          {incompleteHistory ? null : isRestoring ? <AgentHistoryLoading locale={locale} /> : !isBusy && !runtimeError ? <AssistantEmptyState messages={messages} welcome={welcome} /> : null}
         </ThreadPrimitive.Empty>
 
         <ThreadPrimitive.ViewportFooter data-slot="thread-viewport-footer" className="sticky bottom-0 z-20 mx-auto mt-auto flex w-full shrink-0 max-w-(--thread-max-width) flex-col bg-background pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-0 sm:pb-4 md:pb-5">
@@ -386,12 +443,14 @@ export function AssistantThreadSurface({
             </TooltipIconButton>
           </ThreadPrimitive.ScrollToBottom>
           {composerHidden ? null : <AssistantComposer
+            assetUrl={assetUrl}
             approvalTakeover={approvalTakeover}
             cancellationState={cancellationState}
             commands={commands}
             composerTop={composerTop}
             draftStorageKey={draftStorageKey}
             draftRestore={draftRestore}
+            historyHasMore={historyHasMore}
             inputDisabled={inputDisabled}
             isBusy={isBusy}
             sessionSettled={sessionSettled}
@@ -501,16 +560,8 @@ function failureSummary(locale: AgentLocale, failure: AgentTurnFailure): string 
   }
 }
 
-function UserMessage({ isBusy, messages, messageEditingAllowed, sessionTerminal = false, sessionSettled }: { readonly isBusy: boolean; readonly messages: AgentMessages; readonly messageEditingAllowed: boolean; readonly sessionTerminal?: boolean; readonly sessionSettled?: boolean }) {
+const UserMessage = memo(function UserMessage({ canEdit, messages }: { readonly canEdit: boolean; readonly messages: AgentMessages }) {
   const [actionsVisible, setActionsVisible] = useState(false);
-  const isLastUserMessage = useAuiState((state) => {
-    const lastUser = [...state.thread.messages].reverse().find((message) => message.role === "user");
-    return lastUser?.id === state.message.id;
-  });
-  // The host supplies the durable boundary once the latest request has
-  // completed, failed, or been interrupted. Keep editing unavailable during
-  // the boundary hand-off to avoid racing the active runtime.
-  const canEdit = messageEditingAllowed && isLastUserMessage && !isBusy && !sessionTerminal && sessionSettled !== false;
   return (
     <MessagePrimitive.Root
       className="group fade-in slide-in-from-bottom-1 animate-in mx-auto grid w-full max-w-(--thread-max-width) auto-rows-auto grid-cols-[minmax(72px,1fr)_auto] content-start gap-y-2 px-2 duration-150 [&:where(>*)]:col-start-2"
@@ -529,7 +580,7 @@ function UserMessage({ isBusy, messages, messageEditingAllowed, sessionTerminal 
       </div>
       <div className="relative col-start-2 min-w-0">
         <div
-          className="peer rounded-xl bg-muted px-4 py-2 text-foreground wrap-break-word empty:hidden"
+          className="peer whitespace-pre-wrap rounded-xl bg-muted px-4 py-2 text-foreground wrap-anywhere empty:hidden"
           onClick={() => {
             if (window.matchMedia("(pointer: coarse)").matches) setActionsVisible((visible) => !visible);
           }}
@@ -551,7 +602,7 @@ function UserMessage({ isBusy, messages, messageEditingAllowed, sessionTerminal 
       </div>
     </MessagePrimitive.Root>
   );
-}
+});
 
 function isImageAttachment(attachment: AssistantAttachment): boolean {
   return attachment.contentType?.startsWith("image/") ?? attachment.type === "image";
@@ -608,8 +659,8 @@ function isTextAssetPreviewable(mediaType: string | undefined): boolean {
   ));
 }
 
-function attachmentContentUrl(attachment: CompleteAttachment): string | undefined {
-  for (const part of attachment.content) {
+function attachmentContentUrl(attachment: AssistantAttachment): string | undefined {
+  for (const part of attachment.content ?? []) {
     const value = part.type === "file" ? part.data : part.type === "image" ? part.image : undefined;
     if (typeof value === "string") return value;
     const candidate: unknown = value;
@@ -618,28 +669,11 @@ function attachmentContentUrl(attachment: CompleteAttachment): string | undefine
   return undefined;
 }
 
-function AssistantMessage({
-  assetUrl,
-  canRespond,
-  closedInputRequestIds,
-  events,
-  fallbackStartedAt,
-  isStreaming,
-  locale,
-  message,
-  messages,
-  onInputResponses,
-  onCloseInputRequest,
-  onOpenDeliverable,
-  onOpenSubagent,
-  onRetryRuntimeError,
-  runtimeError,
-  runtimeFailure,
-  runtimeRetry,
-}: {
+type AssistantMessageProps = {
   readonly assetUrl?: (assetId: string) => string;
   readonly canRespond: boolean;
   readonly closedInputRequestIds: ReadonlySet<string>;
+  readonly contextCompactions?: readonly ContextCompaction[];
   readonly events: readonly SessionStreamEvent[];
   readonly fallbackStartedAt?: number;
   readonly isStreaming: boolean;
@@ -659,10 +693,32 @@ function AssistantMessage({
     readonly exhausted?: boolean;
     readonly maximum: number;
   };
-}) {
-  const task = message
-    ? presentAgentTurn(message, events, closedInputRequestIds)
-    : undefined;
+  readonly historical: boolean;
+  readonly sessionId?: string;
+};
+
+const AssistantMessage = memo(function AssistantMessage({
+  assetUrl,
+  canRespond,
+  closedInputRequestIds,
+  contextCompactions,
+  events,
+  fallbackStartedAt,
+  isStreaming,
+  locale,
+  message,
+  messages,
+  onInputResponses,
+  onCloseInputRequest,
+  onOpenDeliverable,
+  onOpenSubagent,
+  onRetryRuntimeError,
+  runtimeError,
+  runtimeFailure,
+  runtimeRetry,
+  sessionId,
+}: AssistantMessageProps) {
+  const task = message ? presentAgentTurn(message, events, closedInputRequestIds) : undefined;
   const copyableText = message
     ? task
       ? task.status === "completed" ? task.finalPart?.text.trim() : undefined
@@ -682,6 +738,7 @@ function AssistantMessage({
             assetUrl={assetUrl}
             canRespond={canRespond}
             closedInputRequestIds={closedInputRequestIds}
+            contextCompactions={contextCompactions}
             events={events}
             fallbackStartedAt={fallbackStartedAt}
             isStreaming={isStreaming}
@@ -691,6 +748,7 @@ function AssistantMessage({
             onCloseInputRequest={onCloseInputRequest}
             onOpenDeliverable={onOpenDeliverable}
             onOpenSubagent={onOpenSubagent}
+            sessionId={sessionId}
             showCopyAction={false}
           />
         ) : (
@@ -720,6 +778,68 @@ function AssistantMessage({
       ) : null}
     </MessagePrimitive.Root>
   );
+}, (previous, current) => {
+  if (!previous.historical || !current.historical) return false;
+  const { message: before, ...previousProps } = previous;
+  const { message: after, ...currentProps } = current;
+  return Boolean(before && after && before.id === after.id &&
+    shallowEqual(previousProps, currentProps) &&
+    shallowEqual(before.metadata, after.metadata) &&
+    before.parts.length === after.parts.length &&
+    before.parts.every((part, index) => shallowEqual(part, after.parts[index])));
+});
+
+function shallowEqual(left: object | undefined, right: object | undefined): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  const keys = Object.keys(left);
+  return keys.length === Object.keys(right).length && keys.every((key) =>
+    Object.hasOwn(right, key) && Object.is(left[key as keyof typeof left], right[key as keyof typeof right]),
+  );
+}
+
+function canReuseHistory(message: EveMessage | undefined, liveTurnId: string | undefined): boolean {
+  // A background call can still produce output after steering. Keep those
+  // rows and any interaction controls connected to the latest events.
+  return message?.metadata?.status === "complete" && message.metadata.turnId !== undefined &&
+    message.metadata.turnId !== liveTurnId && !isLocallyInterruptedMessage(message) &&
+    message.parts.every((part) => part.type !== "interaction" &&
+      (part.type !== "tool" || !part.interaction && (
+        part.state === "completed" || part.state === "failed" || part.state === "rejected" || part.state === "cancelled"
+      )));
+}
+
+function useHistoryEvents(events: readonly SessionStreamEvent[], liveTurnId: string | undefined) {
+  const history = useRef(events);
+  return useMemo(() => {
+    const end = events.findLastIndex((event) => event.type !== "call.input" && event.type !== "content.delta") + 1;
+    if (liveTurnId && end < events.length) {
+      const announced = new Set<string>();
+      const liveRuns = new Set(runs(presentationSnapshot(events).view, { turnId: liveTurnId }).map((run) => run.runId));
+      const lastFact = events[end - 1];
+      // Reuse a shared prefix only while the suffix consists of previews
+      // explicitly opened in the live turn. Replays, new facts and progress
+      // from a background call all go through the full snapshot.
+      const onlyLivePreviews = events.slice(end).every((event) => {
+        if (event.type !== "call.input" && event.type !== "content.delta") return false;
+        if (lastFact && event.meta.position.line === lastFact.meta.position.line) return false;
+        if (event.scope?.turnId && event.scope.turnId !== liveTurnId) return false;
+        const runId = event.scope?.runId;
+        if (runId && !liveRuns.has(runId)) return false;
+        const key = event.type === "call.input" ? `call:${event.data.callId}` : `part:${event.data.partId}`;
+        if (runId) announced.add(key);
+        return announced.has(key);
+      });
+      if (onlyLivePreviews) {
+        const prefix = history.current;
+        if (prefix.length === end && prefix.every((event, index) => event === events[index])) return prefix;
+        history.current = events.slice(0, end);
+        return history.current;
+      }
+    }
+    history.current = events;
+    return events;
+  }, [events, liveTurnId]);
 }
 
 function ReliableCopyButton({ label, text }: { readonly label: string; readonly text?: string }) {
@@ -782,12 +902,14 @@ function EditMessage({ messages }: { readonly messages: AgentMessages }) {
 }
 
 export function AssistantComposer({
+  assetUrl,
   approvalTakeover,
   cancellationState,
   commands,
   composerTop,
   draftStorageKey,
   draftRestore,
+  historyHasMore = false,
   inputDisabled = false,
   isBusy = false,
   sessionSettled = false,
@@ -803,12 +925,14 @@ export function AssistantComposer({
   reasoningLevels,
   usage,
 }: {
+  readonly assetUrl?: (assetId: string) => string;
   readonly approvalTakeover?: AgentApprovalTakeover;
   readonly cancellationState: AgentCancellationState;
   readonly commands: readonly AgentPromptMenuItem[];
   readonly composerTop?: ReactNode;
   readonly draftStorageKey: string;
   readonly draftRestore?: AgentComposerDraftRestore;
+  readonly historyHasMore?: boolean;
   readonly inputDisabled?: boolean;
   readonly isBusy?: boolean;
   readonly sessionSettled?: boolean;
@@ -824,6 +948,7 @@ export function AssistantComposer({
   readonly reasoningLevels: readonly string[];
   readonly usage: AgentUsageSummary;
 }) {
+  const { composerPlaceholder, composerAttachment: AttachmentControl, composerModel: ModelControl } = useContext(AgentHostPresentationContext);
   const aui = useAui();
   const isRunning = useAuiState((state) => state.thread.isRunning);
   const composerIsEmpty = useAuiState((state) => state.composer.isEmpty);
@@ -835,6 +960,26 @@ export function AssistantComposer({
   const stopping = cancellationState !== "idle";
   const runtimeBusy = isBusy || (isRunning && !sessionSettled);
   const composerDisabled = inputDisabled || runtimeInputDisabled;
+  const attachmentsDisabled = composerDisabled || Boolean(approvalTakeover);
+  const addFiles = (files: FileList) => {
+    if (attachmentsDisabled) return;
+    for (const file of files) {
+      // The composer reports adapter errors through its attachment state/events.
+      void aui.composer.addAttachment(file).catch(() => undefined);
+    }
+  };
+  const addAsset = async (asset: AgentAssetUpload) => {
+    if (attachmentsDisabled) throw new Error("The composer cannot accept attachments right now.");
+    if (!/^[A-Za-z0-9_-]+$/.test(asset.assetId) || !asset.filename.trim() || !asset.mediaType.trim()) {
+      throw new Error("A ready Agent asset with a valid ID, filename and media type is required.");
+    }
+    await aui.composer.addAttachment({
+      name: asset.filename,
+      contentType: asset.mediaType,
+      type: asset.mediaType.startsWith("image/") ? "image" : "file",
+      content: [{ type: "file", data: `asset://${asset.assetId}`, mimeType: asset.mediaType, filename: asset.filename }],
+    });
+  };
   const composerInputRef = useRef<HTMLDivElement>(null);
   const auiRef = useRef(aui);
   const draftHydrationRef = useRef<{ readonly key: string; readonly text: string } | undefined>(undefined);
@@ -870,10 +1015,10 @@ export function AssistantComposer({
   useEffect(() => {
     const input = composerInputRef.current?.querySelector<HTMLElement>('[role="textbox"]');
     if (!input) return;
-    input.setAttribute("aria-label", messages.inputPlaceholder);
+    input.setAttribute("aria-label", composerPlaceholder ?? messages.inputPlaceholder);
     input.setAttribute("aria-disabled", String(composerDisabled));
     input.setAttribute("contenteditable", String(!composerDisabled));
-  }, [composerDisabled, messages.inputPlaceholder]);
+  }, [approvalTakeover?.requestId, composerDisabled, composerPlaceholder, messages.inputPlaceholder]);
   const mention = unstable_useMentionAdapter({
     fallbackIcon: AtSignIcon,
     includeModelContextTools: false,
@@ -918,7 +1063,7 @@ export function AssistantComposer({
     of: messages.tokenUsageOf,
     output: messages.outputTokens,
     reasoning: messages.reasoning,
-    sessionUsage: messages.sessionUsage,
+    sessionUsage: historyHasMore ? messages.loadedHistoryUsage : messages.sessionUsage,
   };
   const contextUsage = {
     totalTokens: usage.contextInputTokens,
@@ -933,11 +1078,66 @@ export function AssistantComposer({
     totalTokens: usage.inputTokens + usage.outputTokens,
   };
   const touchInput = typeof window !== "undefined" && window.matchMedia("(pointer: coarse) and (not (any-pointer: fine))").matches;
+  const changeModel = (modelId: string) => {
+    const selected = models.find((candidate) => candidate.id === modelId);
+    if (!selected) return;
+    const levels = selected.reasoningLevels ?? reasoningLevels;
+    const reasoning = levels.includes(preferences.reasoning) ? preferences.reasoning
+      : selected.defaultReasoning ?? levels[0] ?? preferences.reasoning;
+    onPreferencesChange({ ...preferences, modelId, reasoning });
+  };
+  const changeReasoning = (reasoning: string) => {
+    if ((model?.reasoningLevels ?? reasoningLevels).includes(reasoning)) onPreferencesChange({ ...preferences, reasoning });
+  };
+  const defaultAttachment = (
+    <ComposerPrimitive.AddAttachment asChild disabled={attachmentsDisabled}>
+      <Button aria-label={messages.addFiles} className="size-9 rounded-full text-muted-foreground sm:size-8" size="icon-sm" type="button" variant="ghost">
+        <PlusIcon className="size-4" />
+      </Button>
+    </ComposerPrimitive.AddAttachment>
+  );
+  const defaultModel = (
+    <ModelSelector
+      align="start"
+      className="h-9 min-w-0 max-w-48 rounded-full px-2 text-muted-foreground sm:h-8 sm:max-w-64"
+      contentClassName="w-72 max-w-[calc(100vw-1.5rem)] text-xs"
+      effort={preferences.reasoning}
+      effortLabel={messages.reasoning}
+      models={selectorModels}
+      onEffortChange={changeReasoning}
+      onValueChange={changeModel}
+      searchable={models.length > 6}
+      size="sm"
+      value={model?.id ?? preferences.modelId}
+      valueClassName="text-xs font-normal"
+      variant="ghost"
+      triggerLabel={messages.model}
+    />
+  );
 
   return (
     <ComposerPrimitive.Unstable_TriggerPopoverRoot>
       <ComposerPrimitive.Root
         className="relative flex w-full flex-col"
+        onDragOverCapture={(event) => {
+          if (!event.dataTransfer.types.includes("Files")) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = attachmentsDisabled ? "none" : "copy";
+        }}
+        onDropCapture={(event) => {
+          if (!event.dataTransfer.files.length) return;
+          event.preventDefault();
+          event.stopPropagation();
+          addFiles(event.dataTransfer.files);
+        }}
+        onPasteCapture={(event) => {
+          if (!event.clipboardData.files.length) return;
+          if (!event.clipboardData.getData("text/plain")) {
+            event.preventDefault();
+            event.stopPropagation();
+          }
+          addFiles(event.clipboardData.files);
+        }}
         onSubmit={(event) => {
           event.preventDefault();
           if (!composerDisabled) {
@@ -949,20 +1149,20 @@ export function AssistantComposer({
         <div className="flex w-full flex-col gap-2 rounded-[1.5rem] border border-border/70 bg-background p-2.5 shadow-[0_8px_24px_-16px_rgba(0,0,0,0.24)]">
           {composerTop}
           {approvalTakeover ? (
-            <ApprovalComposerTakeover cancellationState={cancellationState} locale={locale} onCancel={onCancel} onRespond={onInputResponses} request={approvalTakeover} />
+            <ApprovalComposerTakeover key={approvalTakeover.requestId} cancellationState={cancellationState} locale={locale} onCancel={onCancel} onRespond={onInputResponses} request={approvalTakeover} />
           ) : (
             <>
               <AttachmentGroup className="gap-2.5 px-1 py-1 empty:hidden" data-composer-attachments>
                 <ComposerPrimitive.Attachments>
                   {({ attachment }) => (
-                    <ComposerAttachment attachment={attachment} messages={messages} />
+                    <ComposerAttachment assetUrl={assetUrl} attachment={attachment} messages={messages} />
                   )}
                 </ComposerPrimitive.Attachments>
               </AttachmentGroup>
               <LexicalComposerInput
             aria-disabled={composerDisabled}
             directiveChip={DirectiveChip}
-            placeholder={messages.inputPlaceholder}
+            placeholder={composerPlaceholder ?? messages.inputPlaceholder}
             ref={composerInputRef}
             submitMode={touchInput ? "ctrlEnter" : "enter"}
             onKeyDownCapture={(event) => {
@@ -980,35 +1180,9 @@ export function AssistantComposer({
             className="aui-composer-input relative max-h-40 min-h-12 w-full resize-none overflow-y-auto bg-transparent px-2 py-1 text-[15px] leading-6 outline-none aria-disabled:pointer-events-none aria-disabled:opacity-50 [&_.aui-directive-chip]:inline-flex [&_.aui-directive-chip]:items-center [&_.aui-directive-chip]:gap-1 [&_.aui-directive-chip]:rounded-md [&_.aui-directive-chip]:bg-muted [&_.aui-directive-chip]:px-1.5 [&_.aui-directive-chip]:py-0.5 [&_.aui-directive-chip]:text-[13px] [&_.aui-directive-chip]:font-medium [&_.aui-directive-chip]:text-foreground [&_.aui-directive-chip-icon]:text-muted-foreground [&_.aui-lexical-input]:min-h-6 [&_.aui-lexical-input]:outline-none [&_.aui-lexical-placeholder]:pointer-events-none [&_.aui-lexical-placeholder]:absolute [&_.aui-lexical-placeholder]:inset-x-0 [&_.aui-lexical-placeholder]:top-0 [&_.aui-lexical-placeholder]:truncate [&_.aui-lexical-placeholder]:px-2 [&_.aui-lexical-placeholder]:py-1 [&_.aui-lexical-placeholder]:text-muted-foreground"
               />
               <div className="flex min-h-9 items-center gap-0.5 sm:min-h-8 sm:gap-1">
-                <ComposerPrimitive.AddAttachment asChild>
-                  <Button aria-label={messages.addFiles} className="size-9 rounded-full text-muted-foreground sm:size-8" size="icon-sm" type="button" variant="ghost">
-                    <PlusIcon className="size-4" />
-                  </Button>
-                </ComposerPrimitive.AddAttachment>
+                {AttachmentControl ? <AttachmentControl addAsset={addAsset} defaultControl={defaultAttachment} disabled={attachmentsDisabled} /> : defaultAttachment}
                 <ExecutionModeMenu messages={messages} onChange={(executionMode) => onPreferencesChange({ ...preferences, executionMode })} value={preferences.executionMode ?? "standard"} />
-                <ModelSelector
-              align="start"
-              className="h-9 min-w-0 max-w-48 rounded-full px-2 text-muted-foreground sm:h-8 sm:max-w-64"
-              contentClassName="w-72 max-w-[calc(100vw-1.5rem)] text-xs"
-              effort={preferences.reasoning}
-              effortLabel={messages.reasoning}
-              models={selectorModels}
-              onEffortChange={(reasoning) => onPreferencesChange({ ...preferences, reasoning })}
-              onValueChange={(modelId) => {
-                const selectedModel = models.find((candidate) => candidate.id === modelId);
-                const supportedLevels = selectedModel?.reasoningLevels;
-                const reasoning = supportedLevels && !supportedLevels.includes(preferences.reasoning)
-                  ? selectedModel.defaultReasoning ?? supportedLevels[0] ?? preferences.reasoning
-                  : preferences.reasoning;
-                onPreferencesChange({ ...preferences, modelId, reasoning });
-              }}
-              searchable={models.length > 6}
-              size="sm"
-              value={model?.id ?? preferences.modelId}
-              valueClassName="text-xs font-normal"
-              variant="ghost"
-              triggerLabel={messages.model}
-                />
+                {ModelControl ? <ModelControl defaultControl={defaultModel} disabled={composerDisabled} models={models} preferences={preferences} onModelChange={changeModel} onReasoningChange={changeReasoning} /> : defaultModel}
                 <span className="ml-auto flex min-w-0 items-center gap-0.5 sm:gap-1">
               {model ? (
                 <ContextDisplay.Ring
@@ -1080,7 +1254,11 @@ function blurComposerOnTouch(inputRef: React.RefObject<HTMLDivElement | null>) {
   });
 }
 
-function ComposerAttachment({ attachment, messages }: { readonly attachment: AssistantAttachment; readonly messages: AgentMessages }) {
+function ComposerAttachment({ assetUrl, attachment, messages }: {
+  readonly assetUrl?: (assetId: string) => string;
+  readonly attachment: AssistantAttachment;
+  readonly messages: AgentMessages;
+}) {
   const [previewUrl, setPreviewUrl] = useState<string>();
   useEffect(() => {
     if (!attachment.file || !attachment.contentType?.startsWith("image/")) {
@@ -1092,6 +1270,10 @@ function ComposerAttachment({ attachment, messages }: { readonly attachment: Ass
     return () => URL.revokeObjectURL(url);
   }, [attachment.contentType, attachment.file]);
   const isImage = isImageAttachment(attachment);
+  const persistedReference = attachmentContentUrl(attachment);
+  const persistedPreview = persistedReference?.startsWith("asset://")
+    ? assetUrl?.(persistedReference.slice(8)) ?? `/api/assets/${encodeURIComponent(persistedReference.slice(8))}`
+    : undefined;
   const state = attachment.status.type === "incomplete" ? "error" : attachment.status.type === "running" ? "uploading" : "done";
   const progress = attachment.status.type === "running" ? Math.max(0, Math.min(100, Math.round(attachment.status.progress))) : 0;
   const controls = <>
@@ -1113,7 +1295,7 @@ function ComposerAttachment({ attachment, messages }: { readonly attachment: Ass
     </AttachmentPrimitive.Remove>
   </>;
   return isImage ? (
-    <AttachmentImagePreview className="size-24" dismissLabel={messages.dismiss} label={`${messages.attachment}: ${attachment.name}`} name={attachment.name} retryLabel={messages.retry} source={previewUrl} state={state}>
+    <AttachmentImagePreview className="size-24" dismissLabel={messages.dismiss} label={`${messages.attachment}: ${attachment.name}`} name={attachment.name} retryLabel={messages.retry} source={previewUrl ?? persistedPreview} state={state}>
       {controls}
     </AttachmentImagePreview>
   ) : (
@@ -1128,7 +1310,7 @@ function ComposerAttachment({ attachment, messages }: { readonly attachment: Ass
   );
 }
 
-function ApprovalComposerTakeover({
+export function ApprovalComposerTakeover({
   cancellationState,
   locale,
   onCancel,
@@ -1164,11 +1346,7 @@ function ApprovalComposerTakeover({
         <ShieldCheckIcon className="size-4" />
       </span>
       <div className="min-w-0 flex-1">
-        <p className="text-sm font-medium text-foreground">
-          {isZh ? `批准工具调用：${approvalToolLabel(request.toolName, locale)}` : `Approve tool call: ${approvalToolLabel(request.toolName, locale)}`}
-        </p>
-        <p className="mt-1 line-clamp-2 text-xs leading-5 text-muted-foreground">{request.prompt}</p>
-        <ApprovalTakeoverDetails input={request.input} toolName={request.toolName} />
+        <ApprovalPresentation locale={locale} request={request} />
         <div className="mt-3 flex justify-end gap-2">
           {onCancel ? <Button className="mr-auto" disabled={submitting || stopping} onClick={onCancel} size="sm" title={isZh ? "停止当前任务" : "Stop the current task"} variant="ghost">
             {stopping ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <SquareIcon className="size-3 fill-current" />}
@@ -1183,6 +1361,28 @@ function ApprovalComposerTakeover({
       </div>
     </section>
   );
+}
+
+function ApprovalPresentation({ locale, request }: { readonly locale: AgentLocale; readonly request: AgentApprovalTakeover }) {
+  const { approvalRenderer: Renderer } = useContext(AgentHostPresentationContext);
+  const isZh = locale === "zh-CN";
+  const defaultContent = <>
+        <p className="text-sm font-medium text-foreground">
+          {isZh ? `批准工具调用：${approvalToolLabel(request.toolName, locale)}` : `Approve tool call: ${approvalToolLabel(request.toolName, locale)}`}
+        </p>
+        <p className="mt-1 line-clamp-2 text-xs leading-5 text-muted-foreground">{request.prompt}</p>
+        <ApprovalTakeoverDetails input={request.input} toolName={request.toolName} />
+  </>;
+  return Renderer ? <ApprovalPresentationBoundary fallback={defaultContent} key={request.requestId}>
+    <Renderer defaultContent={defaultContent} locale={locale} request={request} />
+  </ApprovalPresentationBoundary> : defaultContent;
+}
+
+/** A faulty host display must not remove the native approval/deny controls. */
+class ApprovalPresentationBoundary extends Component<{ children: ReactNode; fallback: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() { return this.state.failed ? this.props.fallback : this.props.children; }
 }
 
 function ApprovalTakeoverDetails({ input, toolName }: { readonly input: unknown; readonly toolName: string }) {
@@ -1302,8 +1502,11 @@ function localizePromptMenuItem(
   };
 }
 
-function AssistantEmptyState({ messages }: { readonly messages: AgentMessages }) {
-  const suggestions = [
+function AssistantEmptyState({ messages, welcome }: {
+  readonly messages: AgentMessages;
+  readonly welcome?: import("./contracts.js").AgentWorkspaceWelcome;
+}) {
+  const suggestions = welcome?.suggestions ?? [
     messages.suggestionInspect,
     messages.suggestionImplement,
     messages.suggestionResearch,
@@ -1313,23 +1516,23 @@ function AssistantEmptyState({ messages }: { readonly messages: AgentMessages })
 
   return (
     <div className="mx-auto flex min-h-[min(30rem,62vh)] w-full max-w-(--thread-max-width) flex-1 flex-col items-center justify-center gap-5 px-1 pb-6 text-center sm:gap-6 sm:px-2 sm:pb-8">
-      <WrenchIcon className="size-8 text-muted-foreground/60" />
-      <h1 className="text-2xl font-medium tracking-normal text-foreground">{messages.emptyTitle}</h1>
-      <div className="grid w-full grid-cols-1 gap-2 min-[520px]:grid-cols-2">
+      {welcome?.icon === undefined ? <WrenchIcon className="size-8 text-muted-foreground/60" /> : welcome.icon}
+      <h1 className="text-2xl font-medium tracking-normal text-foreground">{welcome?.title ?? messages.emptyTitle}</h1>
+      {suggestions.length > 0 ? <div className="grid w-full grid-cols-1 gap-2 min-[520px]:grid-cols-2">
         {suggestions.map((suggestion, index) => (
           <button
             className={cn(
               "min-h-20 rounded-lg border border-border/70 px-3 py-3 text-left text-sm leading-5 transition-colors hover:bg-muted/50",
               index > 1 && "hidden min-[520px]:block",
             )}
-            key={suggestion}
+            key={`${index}:${suggestion}`}
             onClick={() => aui.composer.setText(suggestion)}
             type="button"
           >
             {suggestion}
           </button>
         ))}
-      </div>
+      </div> : null}
     </div>
   );
 }

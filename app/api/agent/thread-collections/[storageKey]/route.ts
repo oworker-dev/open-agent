@@ -1,6 +1,6 @@
 import type { AgentThreadCollection } from "@oworker/open-agent-ui/agent-workspace";
 import { AGENT_THREAD_STORAGE_VERSION } from "@oworker/open-agent-ui/agent-workspace";
-import { createPostgresThreadCollectionStoreFromEnvironment, UnsafeThreadTranscriptReplacementError, type ThreadCollectionPatchRecord } from "@/server/data/thread-collection-store";
+import { createPostgresThreadCollectionStoreFromEnvironment, UnsafeThreadTranscriptReplacementError, type ThreadWindowOptions, type ThreadCollectionPatchRecord } from "@/server/data/thread-collection-store";
 import { authenticateHostRequest } from "@/server/http/host-request-auth";
 import {
   applyThreadCollectionPatch,
@@ -30,6 +30,18 @@ export async function GET(request: Request, context: RouteContext): Promise<Resp
   const url = new URL(request.url);
   const threadId = url.searchParams.get("threadId");
   const indexView = url.searchParams.get("view") === "index";
+  if (threadId && url.searchParams.get("view") === "tool-output" && store.loadToolOutput) {
+    const eventId = url.searchParams.get("eventId");
+    const callId = url.searchParams.get("callId");
+    if (!eventId || !/^position:\d{1,16}:\d{1,16}$/.test(eventId) || !callId || callId.length > 512) {
+      return problem(400, "invalid_tool_output", "The tool result reference is invalid.");
+    }
+    const detail = await store.loadToolOutput(
+      authenticated.identity.tenantId, authenticated.identity.principalId, storageKey, threadId, eventId, callId,
+    );
+    if (!detail) return problem(404, "tool_output_not_found", "The tool result was not found.");
+    return Response.json(detail, { headers: responseHeaders(0) });
+  }
   if (threadId && url.searchParams.get("eventWindow") === "1" && store.loadThreadWindow) {
     const window = parseEventWindow(url);
     if (!window) return problem(400, "invalid_event_window", "The event window cursor or limit is invalid.");
@@ -102,15 +114,18 @@ export async function GET(request: Request, context: RouteContext): Promise<Resp
   );
 }
 
-function parseEventWindow(url: URL): { before?: number; limit: number } | undefined {
+function parseEventWindow(url: URL): ThreadWindowOptions | undefined {
   const rawBefore = url.searchParams.get("eventBefore");
   const rawLimit = url.searchParams.get("eventLimit");
   const limit = rawLimit === null ? DEFAULT_EVENT_WINDOW : Number(rawLimit);
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_EVENT_WINDOW) return undefined;
-  if (rawBefore === null || rawBefore === "") return { limit };
+  const compact = url.searchParams.get("compact") === "1";
+  const bounded = url.searchParams.get("projection") === "1";
+  const inlineToolOutputs = url.searchParams.getAll("inlineToolOutput");
+  if (rawBefore === null || rawBefore === "") return { compact, limit, bounded, inlineToolOutputs };
   const before = Number(rawBefore);
   if (!Number.isSafeInteger(before) || before < 0) return undefined;
-  return { before, limit };
+  return { before, compact, limit, bounded, inlineToolOutputs };
 }
 
 export async function PATCH(request: Request, context: RouteContext): Promise<Response> {

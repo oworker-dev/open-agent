@@ -14,6 +14,7 @@ import {
   toAgentRunSnapshot,
 } from "@/server/agent-runs/service";
 import { authenticateHostRequest, requireHostScope } from "@/server/http/host-request-auth";
+import { runtimeConfigReference } from "@/server/data/runtime-config-resolution";
 import { createPostgresAgentExtensionStoreFromEnvironment } from "@/server/data/agent-extension-store";
 import { AgentExtensionAccessError } from "@/lib/agent-extension-lifecycle";
 import { agentExtensionCatalogForConfig } from "@/lib/agent-extension-catalog";
@@ -66,6 +67,7 @@ export async function POST(request: Request): Promise<Response> {
       accessToken: authenticated.accessToken,
       identity: authenticated.identity,
       request: parsed.value,
+      runtimeConfigRef: runtimeConfigReference(authenticated.sessionAuth),
       store,
     });
     if (outcome.disposition === "rejected" || outcome.disposition === "ambiguous") {

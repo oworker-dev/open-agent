@@ -525,10 +525,10 @@ export function inspectProductionConfiguration(
   }
 
   const jobPrefix = environment.WORKFLOW_POSTGRES_JOB_PREFIX?.trim();
-  if (jobPrefix === "muses_" || jobPrefix === "workflow_") {
+  if (jobPrefix === "workflow_") {
     error(
       "workflow-job-prefix",
-      "WORKFLOW_POSTGRES_JOB_PREFIX must not reuse the Muses or default Workflow queue prefix.",
+      "WORKFLOW_POSTGRES_JOB_PREFIX must not reuse the default Workflow queue prefix.",
     );
   } else if (jobPrefix && jobPrefix !== "open_agent_") {
     warning(

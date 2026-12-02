@@ -1,5 +1,7 @@
 # Eve 0.85.0 升级与消息运行时复盘
 
+> 历史与专题资料：本文保留实现背景和当时证据，可能包含旧版本行为。当前使用方式见[开发者文档](public/index.md)，维护与发布见[内部手册](internal/index.md)，当前任务状态见 APCC。
+
 本次从 Eve 0.56.0 升级到 0.85.0，采用原生 v27 事件、AI SDK 7 和新的公开 sandbox provider API。删除旧 Eve 补丁、旧事件 reducer 和旧 sandbox backend 包装，不保留双协议运行逻辑。
 
 ## 五个问题的根因与处理

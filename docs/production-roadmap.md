@@ -1,5 +1,7 @@
 # Production Roadmap
 
+> 历史与专题资料：本文保留实现背景和当时证据，可能包含旧版本行为。当前使用方式见[开发者文档](public/index.md)，维护与发布见[内部手册](internal/index.md)，当前任务状态见 APCC。
+
 This is the execution order for taking Open Agent from the current alpha
 implementation to a web Codex-class product that can be embedded by Muses.
 The roadmap separates the neutral Agent kernel from host adapters and from the

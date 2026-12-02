@@ -68,6 +68,16 @@ test("request fingerprints include normalized AgentRun policy", () => {
   assert.notEqual(requestFingerprint(first), requestFingerprint(narrower));
 });
 
+test("registered AgentRun fingerprints preserve explicit policy selections across version changes", () => {
+  const input = { idempotencyKey: "request-policy-123", message: "Do the work" };
+  const defaultPolicy = parseRequest(input);
+  const explicitPolicy = parseRequest({ ...input, policy: { mcpConnections: [] } });
+  assert.deepEqual(defaultPolicy.policy, explicitPolicy.policy);
+  assert.equal(requestFingerprint(defaultPolicy), requestFingerprint(explicitPolicy));
+  assert.notEqual(requestFingerprint(defaultPolicy, "rcfg_first"), requestFingerprint(explicitPolicy, "rcfg_first"));
+  assert.notEqual(requestFingerprint(defaultPolicy, "rcfg_first"), requestFingerprint(defaultPolicy, "rcfg_second"));
+});
+
 test("replays an identical idempotency key without submitting another Eve session", async () => {
   const store = new MemoryAgentRunStore();
   const runtime = fakeRuntime();

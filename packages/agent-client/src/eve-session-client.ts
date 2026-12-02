@@ -19,7 +19,7 @@ import {
 } from "@oworker/open-agent-contracts/agent-session";
 import type { AgentClientHeaders } from "./agent-run-client.js";
 
-export const EVE_AGENT_SESSION_ADAPTER_VERSION = "0.1.0-alpha.13" as const;
+export const EVE_AGENT_SESSION_ADAPTER_VERSION = "0.1.0-alpha.20" as const;
 
 export type AgentSessionClientOptions = {
   readonly baseUrl: string;
@@ -132,13 +132,30 @@ class EveAgentSession implements AgentSession {
 
   async reset(): Promise<AgentSessionReset> {
     if (!this.sessionHandle) return { status: "no_active_session" };
-    const sessionId = this.sessionHandle.id;
-    const delivery = await this.sessionHandle.reset();
-    const result = await delivery.result();
-    this.sessionHandle = undefined;
-    return result.outcome === "applied"
-      ? { previousSessionId: sessionId, status: "reset" }
-      : { status: "no_active_session" };
+    const session = this.sessionHandle;
+    const startIndex = session.state.streamIndex;
+    const signal = AbortSignal.timeout(60_000);
+    const receipt = await session.reset({ signal });
+    // Reset retires a session without a model turn. Eve 0.85's turn-oriented
+    // Delivery.result() can throw even after its reset receipt has settled.
+    let retired = false;
+    let outcome: string | undefined;
+    for await (const event of session.stream({ startIndex, follow: true, signal })) {
+      if (event.type === "session.ended") retired = true;
+      if (event.type === "delivery.settled" && event.data.deliveryId === receipt.deliveryId) {
+        outcome = event.data.outcome;
+      }
+      // Consume the full durable line, including a failure after session.ended.
+      if (event.meta.endOfLine !== false && (retired || outcome)) break;
+    }
+    if (outcome && outcome !== "applied") {
+      throw new Error(`The Agent session reset was ${outcome}.`);
+    }
+    if (!retired && outcome !== "applied") {
+      throw new Error("The Agent session reset stream ended without confirming retirement.");
+    }
+    if (this.sessionHandle === session) this.sessionHandle = undefined;
+    return { previousSessionId: session.id, status: "reset" };
   }
 }
 

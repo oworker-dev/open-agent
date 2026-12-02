@@ -4,6 +4,8 @@ import test from "node:test";
 import type { SessionStreamEvent } from "eve/client";
 import {
   AgentThreadStorageConflictError,
+  AgentThreadStorageHttpError,
+  AgentThreadStorageTimeoutError,
   createHttpAgentThreadStorage,
 } from "@oworker/open-agent-ui/agent-workspace";
 import {
@@ -192,6 +194,31 @@ test("retries a transcript window GET when a successful body is truncated", asyn
   assert.equal(calls, 2);
 });
 
+test("distinguishes a stalled history response body from cancellation and HTTP errors", async () => {
+  let requests = 0;
+  const storage = createHttpAgentThreadStorage({
+    requestTimeoutMs: 1_000, readRetryLimit: 0,
+    fetch: (async (input, init) => {
+      requests++;
+      if (String(input).includes("threadId=unavailable")) return Response.json({}, { status: 503 });
+      return new Response(new ReadableStream({
+        start(controller) {
+          init?.signal?.addEventListener("abort", () => controller.error(new DOMException("Aborted", "AbortError")), { once: true });
+        },
+      }));
+    }) as typeof fetch,
+  });
+  await assert.rejects(storage.loadThreadWindow!("workspace", "stalled"), AgentThreadStorageTimeoutError);
+  const cancel = new AbortController();
+  const pending = storage.loadThreadWindow!("workspace", "stalled", { signal: cancel.signal });
+  await Promise.resolve();
+  cancel.abort();
+  await assert.rejects(pending, (error) => error === cancel.signal.reason);
+  await assert.rejects(storage.loadThreadWindow!("workspace", "unavailable"), (error) =>
+    error instanceof AgentThreadStorageHttpError && error.status === 503);
+  assert.equal(requests, 3);
+});
+
 test("uses a cached collection after a matching 304 response", async () => {
   let calls = 0;
   let conditional: string | null = null;
@@ -268,9 +295,69 @@ test("loads transcript windows with an absolute before cursor", async () => {
 
   assert.equal(page?.window.startIndex, 8);
   assert.equal(page?.window.endIndex, 12);
+  assert.match(urls[0] ?? "", /compact=1/u);
   assert.match(urls[0] ?? "", /eventWindow=1/u);
   assert.match(urls[0] ?? "", /eventBefore=12/u);
   assert.match(urls[0] ?? "", /eventLimit=4/u);
+});
+
+test("reading older events preserves both the write revision and an in-flight append", async () => {
+  const event = (line: number): SessionStreamEvent => ({
+    type: "session.started",
+    data: {},
+    meta: { at: new Date(0).toISOString(), position: { line, index: 0 } },
+  });
+  const thread = {
+    ...createAgentThread(100, "Current title"),
+    events: [event(1)],
+    session: { sessionId: "current-session", streamIndex: 2 },
+    transcriptWindow: { startIndex: 1, endIndex: 2, total: 2, hasMoreBefore: true, compacted: true },
+  };
+  const patches: { revision: string | null; events: SessionStreamEvent[] }[] = [];
+  const saveStarted = Promise.withResolvers<void>();
+  const finishSave = Promise.withResolvers<void>();
+  const storage = createHttpAgentThreadStorage({
+    fetch: async (input, init) => {
+      const url = new URL(String(input), "http://agent.test");
+      if (init?.method === "PATCH") {
+        const patch = JSON.parse(String(init.body));
+        patches.push({ revision: new Headers(init.headers).get("if-match"), events: patch.eventAppends.flatMap((append: { events: SessionStreamEvent[] }) => append.events) });
+        saveStarted.resolve();
+        await finishSave.promise;
+        return Response.json({ revision: 4 });
+      }
+      const earlier = url.searchParams.has("eventBefore");
+      if (url.searchParams.has("eventWindow")) return Response.json({
+        revision: earlier ? 9 : 3,
+        thread: earlier ? { ...thread, title: "Another client's title", events: [event(0)] } : thread,
+        eventWindow: earlier ? { ...thread.transcriptWindow, startIndex: 0, endIndex: 1, hasMoreBefore: false } : thread.transcriptWindow,
+      });
+      return Response.json({
+        collection: { activeThreadId: thread.id, threads: [{ ...thread, events: [], hydration: "summary" }], version: AGENT_THREAD_STORAGE_VERSION },
+        revision: 3,
+      });
+    },
+  });
+  const key = "workspace-read-only-history";
+  const collection = (current: typeof thread) => ({
+    activeThreadId: thread.id, threads: [current], version: AGENT_THREAD_STORAGE_VERSION,
+  });
+  await storage.load(key);
+  await storage.loadThreadWindow?.(key, thread.id);
+  const current = { ...thread, events: [...thread.events, event(2)], session: { ...thread.session, streamIndex: 3 } };
+  const saving = storage.save(key, collection(current));
+  await saveStarted.promise;
+  try {
+    await storage.loadThreadWindow?.(key, thread.id, { before: 1 });
+  } finally {
+    finishSave.resolve();
+  }
+  await saving;
+  const merged = { ...current, events: [event(0), ...current.events] };
+  await storage.save(key, collection(merged));
+  assert.deepEqual(patches, [{ revision: '"3"', events: [event(2)] }]);
+  await storage.save(key, collection({ ...merged, events: [...merged.events, event(3)] }));
+  assert.deepEqual(patches[1], { revision: '"4"', events: [event(3)] });
 });
 
 test("an unchanged index refresh retains loaded event baselines", async () => {

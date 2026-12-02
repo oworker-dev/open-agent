@@ -4,6 +4,7 @@ import { access, readFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import {
   assertBuiltEveProxy,
+  assertBuiltEveSandbox,
   assertBuiltEveWorkflowWorld,
   configureEveNextProductionPort,
   PRODUCTION_PREVIEW_DEFAULT_ACTIVE_RUNS,
@@ -41,8 +42,16 @@ const compiledAgentManifest = JSON.parse(
   await readFile(new URL("../.output/.eve/compile/compiled-agent-manifest.json", import.meta.url), "utf8"),
 );
 assertBuiltEveWorkflowWorld(compiledAgentManifest);
+const sandboxBackend = process.env.AGENT_SANDBOX_BACKEND?.trim() || "docker";
+const sandboxProvider = sandboxBackend === "vercel" || (sandboxBackend === "auto" && process.env.VERCEL?.trim())
+  ? "open-agent-vercel"
+  : "open-agent-docker";
+const preparedArtifacts = JSON.parse(
+  await readFile(new URL("../.output/.eve/compile/sandbox-prepared-artifacts.json", import.meta.url), "utf8"),
+);
+assertBuiltEveSandbox(preparedArtifacts, sandboxProvider);
 
-const publicOrigin = await resolvePublicOrigin();
+const publicOrigin = process.env.AGENT_PUBLIC_BASE_URL?.trim() || await resolvePublicOrigin();
 const previewSigningSecret = await resolveProductionPreviewSigningSecret();
 const hostJwtSecret = await resolveProductionPreviewHostJwtSecret();
 const minioEnvironment = containerEnvironment("open-agent-gate-minio");
@@ -111,7 +120,7 @@ const runtimeEnvironment = {
   AGENT_RUNTIME_URL: `http://127.0.0.1:${EVE_PORT}`,
   // Docker remains the local-preview default, while allowing a deployment to
   // select a provider-owned backend without starting the Docker-only reaper.
-  AGENT_SANDBOX_BACKEND: process.env.AGENT_SANDBOX_BACKEND?.trim() || "docker",
+  AGENT_SANDBOX_BACKEND: sandboxBackend,
   AGENT_SANDBOX_NETWORK_MODE: process.env.AGENT_SANDBOX_NETWORK_MODE?.trim() || "isolated",
   AGENT_SANDBOX_NETWORK_ALLOWLIST: process.env.AGENT_SANDBOX_NETWORK_ALLOWLIST || "",
   AGENT_SANDBOX_MAX_ACTIVE: process.env.AGENT_SANDBOX_MAX_ACTIVE || "2",

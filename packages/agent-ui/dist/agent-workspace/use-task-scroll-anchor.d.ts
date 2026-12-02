@@ -13,6 +13,7 @@ export declare function useTaskScrollAnchor({ hasExecutionGroup, isBusy, isEditi
 }): {
     contentRef: RefObject<HTMLDivElement | null>;
     reserveRef: RefObject<HTMLDivElement | null>;
+    pauseBottomFollow: () => void;
     resumeBottomFollow: () => void;
 };
 //# sourceMappingURL=use-task-scroll-anchor.d.ts.map

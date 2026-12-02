@@ -3,7 +3,7 @@
 import { activeTurn, failure, idle, session as eveSession, turns } from "eve/events";
 import { ClientError, type Client, type ClientSession, type SessionStreamEvent } from "eve/client";
 import { AlertCircleIcon, MenuIcon, PanelLeftCloseIcon, PanelLeftIcon, PanelRightIcon, ServerOffIcon } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { Button } from "../ui/button.js";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "../ui/resizable.js";
@@ -22,8 +22,8 @@ import { AgentSubagentsContext } from "./subagent-context.js";
 import { AgentSecondaryView, type AgentSecondaryChild, type AgentSecondaryTab } from "./agent-secondary-view.js";
 import { AgentThreadView } from "./agent-thread.js";
 import { cn } from "../utils.js";
-import type { AgentAssetEndpoint, AgentDeliverableEndpoint, AgentInputResponseSubmission, AgentInterruptedTurn, AgentModelOption, AgentPendingTurn, AgentQueuedTurn, AgentSessionAsset, AgentSessionBoundary, AgentSessionInspector, AgentSessionDeliverable, AgentSubagentController, AgentSubagentLoader, AgentSubagentSummary, AgentThread, AgentThreadPatch, AgentThreadPreferences, AgentTranscriptWindow, AgentWorkspaceClientConfig, AgentWorkspaceMailbox } from "./contracts.js";
-import { AgentThreadStorageConflictError, AgentThreadStorageHttpError } from "./http-thread-storage.js";
+import type { AgentAssetEndpoint, AgentDeliverableEndpoint, AgentInputResponseSubmission, AgentInterruptedTurn, AgentModelOption, AgentPendingTurn, AgentQueuedTurn, AgentSessionAsset, AgentSessionBoundary, AgentSessionInspector, AgentSessionDeliverable, AgentSubagentController, AgentSubagentLoader, AgentSubagentSummary, AgentThread, AgentThreadPatch, AgentThreadPreferences, AgentTranscriptWindow, AgentWorkspaceClientConfig, AgentWorkspaceConfig, AgentWorkspaceMailbox } from "./contracts.js";
+import { AgentThreadStorageConflictError, AgentThreadStorageHttpError, AgentThreadStorageTimeoutError } from "./http-thread-storage.js";
 import { messagesFor, resolveBrowserLocale, type AgentLocale, type AgentMessages } from "./i18n.js";
 import {
   AGENT_THREAD_STORAGE_VERSION,
@@ -35,10 +35,12 @@ import {
   receivedClientMessageId,
   textFromDelivery,
   threadEventCursor,
+  hasThreadEventCheckpoint,
   hasUnsettledInputResponseSubmission,
   mergeInputResponseSubmissions,
   mergeThreadCollectionsForConflict,
   mergeThreadEventSnapshots,
+  mergeTranscriptWindows,
   reconcileHydratedPendingTurn,
   reconcilePendingTurnWithEvents,
   settleInputResponseSubmissions,
@@ -50,9 +52,11 @@ import {
   presentationSnapshot,
   mergeSubagentSessions,
 } from "./turn-presentation.js";
+import { TurnDeliverablesContext } from "./agent-message.js";
 import { loadSessionDeliverables, sessionPublicationsFromEvents } from "./session-deliverables.js";
 import { readCommittedRange } from "./stream-range.js";
 import { AssetPreviewProvider } from "./asset-preview.js";
+import { AgentHostPresentationContext } from "./host-presentation.js";
 import { AgentToolRenderersContext, type AgentToolRenderers } from "./tool-renderers.js";
 
 const DEFAULT_STORAGE_KEY = "open-agent:threads:v1";
@@ -74,8 +78,14 @@ export function AgentWorkspace({
   commands = [],
   defaultPreferences,
   deliverableEndpoint,
+  turnDeliverableRenderer,
+  onOpenHostDeliverable,
   extensions = [],
   hostSlots,
+  composerPlaceholder,
+  approvalRenderer,
+  layout,
+  ref,
   initialSubagentSessionId,
   initialThreadId,
   inspectSession,
@@ -97,6 +107,7 @@ export function AgentWorkspace({
   storageKey = DEFAULT_STORAGE_KEY,
   threadStorage = browserThreadStorage,
   toolRenderers,
+  welcome,
 }: {
   readonly agentName?: string;
   readonly assetEndpoint?: AgentAssetEndpoint;
@@ -104,8 +115,14 @@ export function AgentWorkspace({
   readonly commands?: readonly import("./contracts.js").AgentPromptMenuItem[];
   readonly defaultPreferences: AgentThreadPreferences;
   readonly deliverableEndpoint?: AgentDeliverableEndpoint;
+  readonly turnDeliverableRenderer?: AgentWorkspaceConfig["turnDeliverableRenderer"];
+  readonly onOpenHostDeliverable?: AgentWorkspaceConfig["onOpenHostDeliverable"];
   readonly extensions?: readonly import("./contracts.js").AgentExtensionInfo[];
-  readonly hostSlots?: { readonly sidebarFooter?: React.ReactNode; readonly threadHeaderEnd?: React.ReactNode };
+  readonly hostSlots?: import("./contracts.js").AgentWorkspaceHostSlots;
+  readonly composerPlaceholder?: string;
+  readonly approvalRenderer?: React.ComponentType<import("./contracts.js").AgentApprovalRendererProps>;
+  readonly layout?: import("./contracts.js").AgentWorkspaceLayout;
+  readonly ref?: React.Ref<import("./contracts.js").AgentWorkspaceHandle>;
   readonly initialSubagentSessionId?: string;
   /** Restore the saved active thread by default; null explicitly opens a new task. */
   readonly initialThreadId?: string | null;
@@ -128,7 +145,12 @@ export function AgentWorkspace({
   readonly storageKey?: string;
   readonly threadStorage?: AgentThreadStorage;
   readonly toolRenderers?: AgentToolRenderers;
+  readonly welcome?: import("./contracts.js").AgentWorkspaceWelcome;
 }) {
+  const sidebarVisible = layout?.sidebar !== "hidden";
+  const heightClass = layout?.height === "container" ? "h-full min-h-0" : "h-dvh";
+  const composerAttachment = hostSlots?.composerAttachment;
+  const composerModel = hostSlots?.composerModel;
   validateWorkspaceCatalog(models, reasoningLevels, defaultPreferences);
   const catalogSignature = JSON.stringify({ models, reasoningLevels });
   const stableDefaults = useMemo<AgentThreadPreferences>(
@@ -150,6 +172,7 @@ export function AgentWorkspace({
   const [hydratingThreadIds, setHydratingThreadIds] = useState<Set<string>>(new Set());
   const [threadHydrationErrors, setThreadHydrationErrors] = useState<Map<string, string>>(new Map());
   const [threadHistoryLoading, setThreadHistoryLoading] = useState<Set<string>>(new Set());
+  const [threadHistoryErrors, setThreadHistoryErrors] = useState<Map<string, string>>(new Map());
   const [threadRuntimeSeeds, setThreadRuntimeSeeds] = useState<Map<string, string>>(new Map());
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [workbenchMode, setWorkbenchMode] = useState<WorkbenchLayoutMode>("split");
@@ -461,7 +484,7 @@ export function AgentWorkspace({
         boundary.tailIndex,
         AbortSignal.timeout(RECOVERY_FOLLOW_IDLE_TIMEOUT_MS),
       );
-      if (missing.length !== authoritativeTailExclusive - settledCursor) {
+      if (missing.length === 0 || threadEventCursor(missing.at(-1)!) !== authoritativeTailExclusive) {
         throw new Error("The settled Agent history ended before the authoritative tail.");
       }
       const merged = [...settledEvents];
@@ -523,8 +546,9 @@ export function AgentWorkspace({
     // creates a plausible-looking but permanently incomplete transcript and
     // drops the middle of the task. The server repair path is the only place
     // allowed to rebuild such history from index zero.
-    const transcriptComplete = hasCompleteTranscriptCoverage(thread, settledCursor) ||
-      settledCursor <= settledEvents.length;
+    const transcriptComplete = hasThreadEventCheckpoint({
+      ...thread, events: settledEvents, session: settledSession,
+    });
     // A bounded event window is an intentional representation of a long
     // settled transcript. It is not a damaged transcript, and repairing it
     // here would reopen Eve from index zero and replay the entire run on every
@@ -570,7 +594,7 @@ export function AgentWorkspace({
     // explicitly partial. Windowed transcripts intentionally follow this same
     // rule without escalating to an unbounded repair.
     const safeShortPrefix = !transcriptComplete &&
-      thread.session.streamIndex === thread.events.length &&
+      hasThreadEventCheckpoint(thread) &&
       boundary.tailIndex !== undefined &&
       boundary.tailIndex + 1 <= SETTLED_TAIL_EVENTS;
     const boundaryOnly = !transcriptComplete && !safeShortPrefix;
@@ -694,7 +718,7 @@ export function AgentWorkspace({
     if (active && ephemeralThreadIds.has(active.id) && isEmptyDraftThread(active)) {
       setSecondaryChildSessionId(undefined);
       if (!window.matchMedia("(min-width: 1024px)").matches) setSidebarOpen(false);
-      return;
+      return active.id;
     }
     const thread = createAgentThread(Date.now(), messages.newTask, stableDefaults);
     setThreads((current) => [thread, ...current]);
@@ -703,6 +727,7 @@ export function AgentWorkspace({
     setSecondaryChildSessionId(undefined);
     setRequestedChild(undefined);
     if (!window.matchMedia("(min-width: 1024px)").matches) setSidebarOpen(false);
+    return thread.id;
   }, [activeThreadId, ephemeralThreadIds, messages.newTask, stableDefaults]);
 
   const deleteThread = useCallback(async (threadId: string) => {
@@ -785,7 +810,7 @@ export function AgentWorkspace({
   }, []);
 
   const handleDesktopLayoutChanged = useCallback((layout: Layout, meta: LayoutChangedMeta) => {
-    if (!desktopLayout || !meta.isUserInteraction) return;
+    if (!sidebarVisible || !desktopLayout || !meta.isUserInteraction) return;
     window.clearTimeout(workbenchTransitionTimer.current);
     workbenchTransitionTimer.current = undefined;
     workbenchTransition.current = undefined;
@@ -802,7 +827,7 @@ export function AgentWorkspace({
     lastSidebarWidth.current = clamp(sidebarWidth, SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
     setSidebarOpen(true);
     setWorkbenchMode("split");
-  }, [desktopLayout, sidebarPanelRef]);
+  }, [desktopLayout, sidebarPanelRef, sidebarVisible]);
 
   const renameThread = useCallback((threadId: string, title: string) => {
     const normalized = title.trim();
@@ -851,6 +876,17 @@ export function AgentWorkspace({
     if (!window.matchMedia("(min-width: 1024px)").matches) setSidebarOpen(false);
   }, [suspendThreadRecovery]);
 
+  useImperativeHandle(ref, () => ({
+    ready: isHydrated,
+    createThread: () => isHydrated ? createThread() : undefined,
+    selectThread: (threadId: string) => {
+      if (!isHydrated || !threadsRef.current.some((thread) => thread.id === threadId)) return false;
+      selectThread(threadId);
+      return true;
+    },
+    getActiveThreadId: () => activeThreadIdRef.current,
+  }), [createThread, isHydrated, selectThread]);
+
   useEffect(() => {
     // Navigation can happen through routing or host state, not only the
     // sidebar callback. Enforce the same single-visible-thread ownership for
@@ -870,6 +906,14 @@ export function AgentWorkspace({
   }, [activeThreadId]);
 
   const activeThread = threads.find((thread) => thread.id === activeThreadId) ?? threads[0];
+  const toolOutputThreadId = activeThread?.id;
+  const hostPresentation = useMemo(() => ({
+    composerPlaceholder, approvalRenderer, composerAttachment, composerModel,
+    loadToolOutput: toolOutputThreadId && threadStorage.loadToolOutput
+      ? (eventId: string, callId: string, signal: AbortSignal) =>
+        threadStorage.loadToolOutput!(storageKey, toolOutputThreadId, eventId, callId, signal)
+      : undefined,
+  }), [composerPlaceholder, approvalRenderer, composerAttachment, composerModel, storageKey, threadStorage, toolOutputThreadId]);
   activeSessionScopeRef.current = activeThread?.session.sessionId;
   const visibleThreads = threads.filter((thread) => !ephemeralThreadIds.has(thread.id));
   const publicationRefreshKey = activeThread ? latestPublicationResultKey(activeThread.events) : undefined;
@@ -1029,6 +1073,10 @@ export function AgentWorkspace({
     if (!activeThread?.session.sessionId) setSecondaryOpen(false);
   }, [activeThread?.session.sessionId]);
 
+  const turnDeliveryPresentation = useMemo(() => ({
+    renderer: turnDeliverableRenderer,
+    onOpenHostDeliverable,
+  }), [turnDeliverableRenderer, onOpenHostDeliverable]);
   const openDeliverable = useCallback((deliverable: AgentSessionDeliverable) => {
     if (onOpenDeliverable) {
       onOpenDeliverable(deliverable);
@@ -1054,7 +1102,9 @@ export function AgentWorkspace({
       // complete. Repairing before this read would replay a potentially
       // hundreds-of-megabytes Eve stream on every page open.
       if (threadStorage.loadThreadWindow) {
-        const windowed = await threadStorage.loadThreadWindow(storageKey, thread.id);
+        const windowed = await threadStorage.loadThreadWindow(storageKey, thread.id, {
+          inlineToolOutputs: Object.keys(toolRenderers ?? {}),
+        });
         if (!windowed) return undefined;
         const windowedThread = { ...windowed.thread, transcriptWindow: windowed.window };
         // A browser checkpoint can carry a non-authoritative coverage marker
@@ -1148,16 +1198,17 @@ export function AgentWorkspace({
         onStorageError?.(error);
         setThreadHydrationErrors((current) => new Map(current).set(
           thread.id,
-          error instanceof Error ? error.message : messages.recoveryFailed,
+          error instanceof AgentThreadStorageTimeoutError ? messages.historyReadTimedOut
+            : error instanceof Error ? error.message : messages.recoveryFailed,
         ));
       })
       .finally(() => {
         hydrationInFlight.current.delete(thread.id);
         setHydratingThreadIds((current) => withoutSetValue(current, thread.id));
       });
-  }, [inspectThreadRuntime, messages.recoveryFailed, onStorageError, storageKey, threadStorage]);
+  }, [inspectThreadRuntime, messages.historyReadTimedOut, messages.recoveryFailed, onStorageError, storageKey, threadStorage, toolRenderers]);
 
-  const loadEarlierThreadEvents = useCallback(async (threadId: string) => {
+  const loadEarlierThreadEvents = useCallback(async (threadId: string, beforeInsert: () => void) => {
     const current = threadsRef.current.find((candidate) => candidate.id === threadId);
     const window = current?.transcriptWindow;
     if (
@@ -1165,35 +1216,40 @@ export function AgentWorkspace({
       historyWindowInFlight.current.has(threadId)
     ) return;
     historyWindowInFlight.current.add(threadId);
+    setThreadHistoryErrors((value) => withoutMapKey(value, threadId));
     setThreadHistoryLoading((value) => new Set(value).add(threadId));
     try {
       const loaded = await threadStorage.loadThreadWindow(storageKey, threadId, {
         before: window.startIndex,
+        inlineToolOutputs: Object.keys(toolRenderers ?? {}),
       });
-      if (!loaded) return;
       const latest = threadsRef.current.find((candidate) => candidate.id === threadId);
-      if (!latest) return;
+      if (!latest || latest.session.sessionId !== current.session.sessionId) return;
+      if (!loaded || loaded.thread.id !== threadId ||
+          loaded.thread.session.sessionId !== current.session.sessionId ||
+          loaded.window.startIndex >= window.startIndex || loaded.window.endIndex !== window.startIndex) {
+        throw new Error("The previous transcript page did not advance the history cursor.");
+      }
       const latestWindow = latest.transcriptWindow ?? window;
       const mergedEvents = compactThreadEvents([
         ...loaded.thread.events,
         ...latest.events,
       ]);
+      beforeInsert();
       updateThread(threadId, {
         events: mergedEvents,
-        transcriptWindow: {
-          endIndex: Math.max(latestWindow.endIndex, loaded.window.endIndex),
-          hasMoreBefore: loaded.window.hasMoreBefore,
-          startIndex: loaded.window.startIndex,
-          total: Math.max(latestWindow.total, loaded.window.total),
-        },
+        transcriptWindow: mergeTranscriptWindows(latestWindow, loaded.window),
       }, { preserveUpdatedAt: true });
     } catch (error) {
+      setThreadHistoryErrors((value) => new Map(value).set(threadId,
+        error instanceof AgentThreadStorageTimeoutError ? messages.historyReadTimedOut : messages.earlierHistoryLoadFailed,
+      ));
       onStorageError?.(error);
     } finally {
       historyWindowInFlight.current.delete(threadId);
       setThreadHistoryLoading((value) => withoutSetValue(value, threadId));
     }
-  }, [onStorageError, storageKey, threadStorage, updateThread]);
+  }, [messages.earlierHistoryLoadFailed, messages.historyReadTimedOut, onStorageError, storageKey, threadStorage, toolRenderers, updateThread]);
 
   useEffect(() => {
     if (
@@ -1970,33 +2026,35 @@ export function AgentWorkspace({
     ? `${activeThread.id}:${threadRuntimeSeeds.get(activeThread.id) ?? "initial"}`
     : "none";
   const activeIsHydrating = activeThread?.hydration === "summary";
-  if (!isHydrated || !activeThread) return <div className="flex h-dvh items-center bg-background"><AgentHistoryLoading locale={locale} /></div>;
+  if (!isHydrated || !activeThread) return <div className={cn("open-agent-ui flex items-center bg-background", heightClass)}><AgentHistoryLoading locale={locale} /></div>;
 
-  const workbenchFullscreen = desktopLayout && workbenchMode === "fullscreen";
+  const workbenchFullscreen = sidebarVisible && desktopLayout && workbenchMode === "fullscreen";
   const workbenchTransitioning = workbenchMode === "collapsing" || workbenchMode === "expanding";
 
   return (
+    <AgentHostPresentationContext.Provider value={hostPresentation}>
+    <TurnDeliverablesContext.Provider value={turnDeliveryPresentation}>
     <AgentToolRenderersContext.Provider value={toolRenderers}>
     <AgentSubagentsContext.Provider value={durableSubagents}>
     <AssetPreviewProvider client={client}>
     <div
-      className="open-agent-ui relative h-dvh overflow-hidden bg-sidebar text-foreground"
+      className={cn("open-agent-ui relative overflow-hidden bg-sidebar text-foreground", heightClass)}
       data-panel-resizing={panelResizing ? "true" : "false"}
       data-workbench-fullscreen={workbenchFullscreen ? "true" : "false"}
       data-workbench-mode={desktopLayout ? workbenchMode : "mobile"}
     >
-      {!desktopLayout ? <AgentSidebar activeThreadId={activeThread.id} brand={productName} deletingThreadIds={deletingThreadIds} hostFooter={hostSlots?.sidebarFooter} locale={locale} messages={messages} onClose={() => setSidebarOpen(false)} onDelete={deleteThread} onNew={createThread} onRename={renameThread} onSelect={selectThread} onSettings={() => setSettingsOpen(true)} open={sidebarOpen} threads={visibleThreads} variant="mobile" /> : null}
+      {sidebarVisible && !desktopLayout ? <AgentSidebar activeThreadId={activeThread.id} brand={productName} deletingThreadIds={deletingThreadIds} hostFooter={hostSlots?.sidebarFooter} locale={locale} messages={messages} onClose={() => setSidebarOpen(false)} onDelete={deleteThread} onNew={createThread} onRename={renameThread} onSelect={selectThread} onSettings={() => setSettingsOpen(true)} open={sidebarOpen} threads={visibleThreads} variant="mobile" /> : null}
       <ResizablePanelGroup
         className="h-full"
         onLayoutChanged={handleDesktopLayoutChanged}
         orientation="horizontal"
       >
-        {desktopLayout ? (
+        {sidebarVisible && desktopLayout ? (
           <ResizablePanel className="block" collapsedSize="0px" collapsible data-sidebar-panel defaultSize={`${SIDEBAR_DEFAULT_WIDTH}px`} id="agent-sidebar" maxSize={`${SIDEBAR_MAX_WIDTH}px`} minSize={`${SIDEBAR_MIN_WIDTH}px`} onResize={handleSidebarResize} panelRef={sidebarPanelRef}>
             <AgentSidebar activeThreadId={activeThread.id} brand={productName} deletingThreadIds={deletingThreadIds} hostFooter={hostSlots?.sidebarFooter} locale={locale} messages={messages} onClose={() => setSidebarOpen(false)} onDelete={deleteThread} onNew={createThread} onRename={renameThread} onSelect={selectThread} onSettings={() => setSettingsOpen(true)} open={sidebarOpen} threads={visibleThreads} variant="desktop" />
           </ResizablePanel>
         ) : null}
-        {desktopLayout ? <ResizableHandle className="flex bg-transparent after:w-2" data-main-resize-handle disabled={workbenchMode !== "split"} onPointerDown={() => {
+        {sidebarVisible && desktopLayout ? <ResizableHandle className="flex bg-transparent after:w-2" data-main-resize-handle disabled={workbenchMode !== "split"} onPointerDown={() => {
           if (workbenchMode === "split") setPanelResizing(true);
         }} /> : null}
         <ResizablePanel className="min-w-0 p-0" data-workbench-panel defaultSize="100%" id="agent-workbench" minSize="0px">
@@ -2005,8 +2063,10 @@ export function AgentWorkspace({
       <section className="flex h-full min-w-0 flex-col overflow-hidden bg-card" data-slot="agent-workbench">
         <header className="flex h-12 shrink-0 items-center justify-between border-b border-border/70 px-3 lg:h-13 lg:px-4">
           <div className="flex min-w-0 items-center gap-2">
-            <Button aria-label={messages.openNavigation} className="lg:hidden" onClick={() => setSidebarOpen(true)} size="icon-sm" variant="ghost"><MenuIcon className="size-4" /></Button>
+            {hostSlots?.threadHeaderStart}
+            {sidebarVisible ? <><Button aria-label={messages.openNavigation} className="lg:hidden" onClick={() => setSidebarOpen(true)} size="icon-sm" variant="ghost"><MenuIcon className="size-4" /></Button>
             <Button aria-label={messages.toggleNavigation} className="hidden lg:inline-flex" disabled={workbenchTransitioning} onClick={toggleDesktopSidebar} size="icon-sm" variant="ghost">{workbenchMode === "split" ? <PanelLeftCloseIcon className="size-4" /> : <PanelLeftIcon className="size-4" />}</Button>
+            </> : null}
             <h2 className="truncate font-medium text-[15px]">
               {activeThread.title}
             </h2>
@@ -2059,6 +2119,7 @@ export function AgentWorkspace({
               isReconnecting={activeIsReconnecting}
               historyHasMore={activeThread.transcriptWindow?.hasMoreBefore === true}
               historyLoading={threadHistoryLoading.has(activeThread.id)}
+              historyLoadError={threadHistoryErrors.get(activeThread.id)}
               // Storage revisions are persistence concurrency tokens, not UI
               // generations. Remounting on every checkpoint used to abort an
               // in-flight edit clear/resubmit transaction and reset the
@@ -2075,13 +2136,14 @@ export function AgentWorkspace({
               onEvent={onEvent}
               onOpenDeliverable={openDeliverable}
               onOpenSubagent={openSubagent}
-              onLoadEarlier={() => loadEarlierThreadEvents(activeThread.id)}
+              onLoadEarlier={threadStorage.loadThreadWindow ? (beforeInsert) => loadEarlierThreadEvents(activeThread.id, beforeInsert) : undefined}
               onRetryRecovery={() => requestThreadRecovery(activeThread.id)}
               onRecoveryNeeded={recoverActiveThread}
               providerReady={runtimeStatus.provider !== "unconfigured"}
               recoveryError={recoveryErrors.get(activeThread.id)}
               reasoningLevels={reasoningLevels}
               thread={activeThread}
+              welcome={welcome}
             />
           </div>
         )}
@@ -2089,7 +2151,7 @@ export function AgentWorkspace({
             </ResizablePanel>
             {secondaryOpen ? (
               <>
-                {desktopLayout ? <ResizableHandle className="flex bg-transparent after:w-2" data-secondary-resize-handle /> : null}
+                {sidebarVisible && desktopLayout ? <ResizableHandle className="flex bg-transparent after:w-2" data-secondary-resize-handle /> : null}
                 <ResizablePanel className="min-w-0 border-l border-border/70" defaultSize={desktopLayout ? "30%" : "100%"} id="agent-secondary" maxSize={desktopLayout ? "50%" : "100%"} minSize={desktopLayout ? "260px" : "0px"}>
                   <AgentSecondaryView
                     key={`secondary:${activeThread?.id ?? "empty"}:${activeThread?.session.sessionId ?? "draft"}`}
@@ -2170,6 +2232,8 @@ export function AgentWorkspace({
     </AssetPreviewProvider>
     </AgentSubagentsContext.Provider>
     </AgentToolRenderersContext.Provider>
+    </TurnDeliverablesContext.Provider>
+    </AgentHostPresentationContext.Provider>
   );
 }
 
@@ -2618,7 +2682,7 @@ function threadNeedsRuntimeInspection(thread: AgentThread): boolean {
     thread.status !== "cancelling" &&
     !thread.pendingTurn
   ) return false;
-  if (!transcriptCoversSession(thread)) return true;
+  if (!hasThreadEventCheckpoint(thread)) return true;
   return thread.pendingTurn?.state === "submitting";
 }
 
@@ -2666,16 +2730,8 @@ function hasUnsettledMailboxAdmission(thread: AgentThread): boolean {
     thread.pendingTurn.state === "submitting");
 }
 
-function transcriptCoversSession(thread: AgentThread): boolean {
-  return hasCompleteTranscriptCoverage(thread) || thread.session.streamIndex <= thread.events.length;
-}
-
 function shouldRepairServerTranscript(thread: AgentThread): boolean {
-  // A browser coverage marker is an observation, not proof that the complete
-  // Eve stream was read. Only the repair route writes `authoritative: true`.
-  // This distinction prevents a stale 195-event snapshot with a 3799-event
-  // cursor from being accepted as complete history.
-  return !hasCompleteTranscriptCoverage(thread);
+  return !hasThreadEventCheckpoint(thread);
 }
 
 function hasCompleteTranscriptCoverage(thread: AgentThread, endIndex = thread.session.streamIndex): boolean {

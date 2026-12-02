@@ -4,6 +4,7 @@ import { conversation } from "eve/events";
 import { encodeMultiSelectAnswer } from "@oworker/open-agent-contracts";
 import { parseAssetPrompt, serializeAssetPrompt } from "@oworker/open-agent-contracts/asset";
 import { NativeFixture, line, reply, startTurn } from "./native-fixture.ts";
+import { wireLines } from "../helpers/session-events.ts";
 
 const fixtures = new WeakMap<object, NativeFixture>();
 test.beforeEach(async ({page}) => {
@@ -315,6 +316,85 @@ test("native plain-text streaming does not display the tool execution group", as
   await expect(page.getByRole("button", { name: /^(Working|Worked for|正在处理|已处理完成)/ })).toHaveCount(0);
 });
 
+test("context compaction updates one chat notice and survives refresh", async ({ page }) => {
+  const f = fixtures.get(page)!;
+  const turnId = "compact-turn";
+  const deliveryId = "delivery-1";
+  const runId = `${turnId}:run`;
+  const changeId = "compact-after-tool";
+  f.onSend = async (body) => f.publish(startTurn(f.cursor, turnId, deliveryId, String(body.message)));
+  await page.goto("/");
+  await f.send("Continue the long task");
+  await expect(page.getByRole("button", { name: /^Thinking/ })).toBeVisible();
+  await f.publish(line(f.cursor,
+    { type: "call.requested", scope: { turnId }, data: { callId: "read-context", owner: { runId }, capability: { kind: "tool", name: "bash" }, input: { command: "cat notes.txt" } } },
+    { type: "call.settled", scope: { turnId }, data: { callId: "read-context", outcome: "completed", output: "Notes" } },
+    { type: "model.settled", scope: { turnId }, data: { runId, outcome: "completed", finishReason: "tool-calls" } },
+    { type: "context.started", data: { changeId, kind: "compaction", turnId } },
+    { type: "model.requested", data: { runId: "summary", owner: { changeId } } },
+    { type: "model.started", data: { runId: "summary", modelId: "test", attempt: 0 } },
+  ));
+  const notices = page.getByRole("log").locator("[data-agent-context-compaction]");
+  await expect(notices).toHaveText(["Compacting context…"]);
+  await expect(page.getByRole("button", { name: /^Thinking/ })).toHaveCount(0);
+  await notices.evaluate((notice) => { notice.setAttribute("data-test-live-node", ""); });
+
+  await f.publish(line(f.cursor,
+    { type: "model.settled", data: { runId: "summary", outcome: "completed", finishReason: "stop" } },
+    { type: "context.settled", data: { changeId, kind: "compaction", outcome: "completed" } },
+    { type: "context.started", data: { changeId: "second", kind: "compaction", turnId } },
+    { type: "context.settled", data: { changeId: "second", kind: "compaction", outcome: "failed" } },
+    { type: "model.requested", scope: { turnId }, data: { runId: "resumed", owner: { turnId } } },
+    { type: "model.started", scope: { turnId }, data: { runId: "resumed", modelId: "test", attempt: 0 } },
+    { type: "content.completed", scope: { turnId }, data: { partId: "final", runId: "resumed", kind: "text", phase: "reply", value: "Reply after compaction" } },
+    { type: "model.settled", scope: { turnId }, data: { runId: "resumed", outcome: "completed", finishReason: "stop" } },
+    { type: "turn.settled", data: { turnId, outcome: "completed", reply: ["final"] } },
+    { type: "delivery.settled", data: { deliveryId, turnId, outcome: "handled" } },
+  ));
+  const answer = page.getByText("Reply after compaction", { exact: true });
+  await expect(notices).toHaveText(["Context compacted", "Context compaction failed"]);
+  await expect(notices.first()).toHaveAttribute("data-test-live-node", "");
+  await expect(answer).toBeVisible();
+  expect((await notices.last().boundingBox())!.y).toBeLessThan((await answer.boundingBox())!.y);
+  await expect.poll(() => f.collection.threads[0]?.events.length).toBe(f.events.length);
+
+  await page.reload();
+  await expect(answer).toBeVisible();
+  await expect(notices).toHaveText(["Context compacted", "Context compaction failed"]);
+});
+
+test("stopping a turn immediately stops its compaction notice", async ({ page }) => {
+  const f = fixtures.get(page)!;
+  const turnId = "stop-compaction";
+  const deliveryId = "delivery-1";
+  const changeId = "compact-before-stop";
+  f.onSend = async (body) => f.publish(startTurn(f.cursor, turnId, deliveryId, String(body.message)));
+  await page.goto("/");
+  await f.send("Stop while compacting");
+  await f.publish(line(f.cursor,
+    { type: "model.settled", scope: { turnId }, data: { runId: `${turnId}:run`, outcome: "completed" } },
+    { type: "context.started", data: { changeId, kind: "compaction", turnId } },
+    { type: "model.requested", data: { runId: "summary", owner: { changeId } } },
+    { type: "model.started", data: { runId: "summary", modelId: "test", attempt: 0 } },
+  ));
+  const notices = page.getByRole("log").locator("[data-agent-context-compaction]");
+  await expect(notices).toHaveText(["Compacting context…"]);
+  await expect(page.getByRole("button", { name: /^Thinking/ })).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Stop", exact: true }).click();
+  await expect(notices).toHaveText(["Context compaction stopped"]);
+  await expect.poll(() => f.cancellations).toEqual([turnId]);
+  await f.publish(line(f.cursor,
+    { type: "model.settled", data: { runId: "summary", outcome: "interrupted" } },
+    { type: "context.settled", data: { changeId, kind: "compaction", outcome: "interrupted" } },
+    { type: "turn.settled", data: { turnId, outcome: "cancelled" } },
+    { type: "delivery.settled", data: { deliveryId, turnId, outcome: "handled" } },
+  ));
+  await expect.poll(() => f.collection.threads[0]?.events.length).toBe(f.events.length);
+  await page.reload();
+  await expect(notices).toHaveText(["Context compaction stopped"]);
+});
+
 test("native tool calls retain the execution group", async ({ page }) => {
   const f = fixtures.get(page)!;
   f.onSend = async (body) => {
@@ -460,6 +540,71 @@ test("a burst of file input remains incremental without blocking the composer", 
   await page.getByRole("textbox", { name: "Do anything" }).fill("Composer remains responsive");
   const longest = await page.evaluate(() => Math.max(0, ...(window as typeof window & { auditTasks: number[] }).auditTasks));
   expect(longest).toBeLessThan(1000);
+});
+
+test("a long conversation stays responsive during sustained file input", async ({ page }) => {
+  const f = fixtures.get(page)!;
+  f.seed(120, "native-thread", (index) => {
+    const turnId = `history-${index}`;
+    const runId = `${turnId}:run`;
+    const callId = `history-file-${index}`;
+    return line(f.cursor,
+      { type: "content.completed", scope: { turnId }, data: { partId: `history-thought-${index}`, runId, kind: "reasoning", phase: "narration", value: `History thought ${index}` } },
+      { type: "call.requested", scope: { turnId }, data: { callId, owner: { runId }, capability: { kind: "tool", name: "edit_file" }, input: { path: `history-${index}.txt`, old_string: "before", new_string: "after" } } },
+      { type: "call.settled", scope: { turnId }, data: { callId, outcome: "completed", output: { path: `history-${index}.txt` } } },
+    );
+  });
+  await page.route("**/api/standalone/sessions/*/subagents", (route) => route.fulfill({ json: { ok: true, children: [] } }));
+  const turnId = "live-file";
+  const callId = "live-edit";
+  f.onSend = async (body) => f.publish(startTurn(f.cursor, turnId, "live-delivery", String(body.message), "history-119"));
+  await page.goto("/threads/native-thread");
+  await expect(page.getByText("History reply 119", { exact: true })).toBeVisible();
+  await f.send("Stream a file edit");
+
+  const args = { path: "live.txt", old_string: "", new_string: "x".repeat(96_000) + "LIVE_END" };
+  const input = JSON.stringify(args);
+  const events = [];
+  for (let offset = 0; offset < input.length; offset += 1200) {
+    events.push(...line(f.cursor + events.length, {
+      type: "call.input",
+      ...(offset === 0 ? { scope: { turnId, runId: `${turnId}:run` } } : {}),
+      data: { callId, ...(offset === 0 ? { kind: "tool" as const, name: "edit_file" } : {}), delta: input.slice(offset, offset + 1200) },
+    }));
+  }
+  const streamed = page.evaluate(async (chunks) => {
+    const browser = window as typeof window & { __nativeEve: { push(body: string, tail: number): void } };
+    const start = performance.now();
+    let worstTimerLag = 0;
+    for (const [index, chunk] of chunks.entries()) {
+      const due = start + index * 32;
+      await new Promise((resolve) => setTimeout(resolve, Math.max(0, due - performance.now())));
+      worstTimerLag = Math.max(worstTimerLag, performance.now() - due);
+      browser.__nativeEve.push(chunk.body, chunk.tail);
+    }
+    return worstTimerLag;
+  }, events.map((event) => ({ body: wireLines([event]), tail: event.meta.position.line })));
+  const tool = page.getByRole("button", { name: /live.txt/ });
+  await expect(tool).toBeVisible();
+  const composer = page.getByRole("textbox", { name: "Do anything" });
+  await composer.fill("Draft during the edit");
+  await expect(composer).toHaveText("Draft during the edit");
+  const historical = page.locator("[data-message-id]").filter({ hasText: "History reply 119" });
+  await historical.getByRole("button", { name: /^Worked for/ }).click();
+  await expect(historical.getByRole("button", { name: /history-119.txt/ })).toBeVisible();
+  expect(await streamed).toBeLessThan(2500);
+  f.events.push(...events);
+
+  await tool.click();
+  await expect(page.getByRole("log")).toContainText("LIVE_END");
+  await f.publish(line(f.cursor,
+    { type: "call.requested", scope: { turnId }, data: { callId, owner: { runId: `${turnId}:run` }, capability: { kind: "tool", name: "edit_file" }, input: args } },
+    { type: "call.settled", scope: { turnId }, data: { callId, outcome: "completed", output: { path: args.path } } },
+  ));
+  await expect(tool.locator(".animate-spin")).toHaveCount(0);
+  await expect(page.getByRole("log")).toContainText("LIVE_END");
+  await expect(page.getByText("History reply 0", { exact: true })).toHaveCount(1);
+  await expect(page.getByText("History reply 119", { exact: true })).toHaveCount(1);
 });
 
 test("rapid steering keeps each user, thought, and execution group in its own segment through replay", async ({ page }) => {

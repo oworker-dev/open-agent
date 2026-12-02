@@ -1,5 +1,7 @@
 # Architecture
 
+> 历史与专题资料：本文保留实现背景和当时证据，可能包含旧版本行为。当前使用方式见[开发者文档](public/index.md)，维护与发布见[内部手册](internal/index.md)，当前任务状态见 APCC。
+
 The implementation order and current completion status are tracked in
 [Production Roadmap](./production-roadmap.md). Large-file and visual-input
 contracts are defined in [Assets, Uploads, And Vision](./assets-and-vision.md).
@@ -379,7 +381,7 @@ Eve opens it lazily when a built-in sandbox tool or authored `ctx.getSandbox()`
 first runs.
 
 Local development may use Eve's availability-aware backend selection. Production
-must set `AGENT_SANDBOX_BACKEND` to `docker`, `microsandbox`, or `vercel`; the
+must set `AGENT_SANDBOX_BACKEND` to `docker` or `vercel`; the
 production doctor rejects implicit selection and requires
 `AGENT_SANDBOX_IMAGE` pinned by OCI sha256 digest. The reviewed
 `sandbox/Dockerfile` pins Eve's base image and adds Node/npm, Python, Git,
@@ -387,9 +389,9 @@ FFmpeg, ImageMagick, ripgrep, and Playwright/Chromium. The authored policy appli
 2 vCPU/2048 MiB limits where supported, writes a session marker into the
 session-owned `/workspace`, and applies the configured network mode at backend
 creation and session start. `isolated` is deny-all, `standard` is a bounded
-dependency/source allow-list on microsandbox or Vercel, and `trusted` is
+dependency/source allow-list on Vercel, and `trusted` is
 explicit allow-all for a trusted single-tenant deployment. Docker enforces only
-the coarse allow-all/deny-all forms; Vercel and microsandbox receive the
+the coarse allow-all/deny-all forms; Vercel receives the
 fine-grained policy through Eve's network-policy API.
 
 `AGENT_DEPLOYMENT_TENANCY` makes the trust model explicit. The managed Docker
@@ -478,10 +480,13 @@ turns that metadata into network code. A deployment must explicitly author a
 compiled connection with the reviewed `@oworker/open-agent-mcp-adapter` factory,
 and its exact id/version must also exist in the deployment catalog.
 
-Eve compaction remains deployment-level configuration. The Runtime Config
-contract exposes the selected threshold for UI and audit consistency, but it
-does not claim that a tenant can change Eve's compaction algorithm or threshold
-for an already compiled deployment.
+The authenticated Runtime Config sets the automatic compaction threshold for
+the root session as a fraction of the selected model's context window. Eve
+checks it before each model call, including after tool execution and approval.
+The check applies the latest reported model input to the retained history and
+accounts for the current turn's client context. Eve keeps that context available
+to the model while compacting the durable history. The cumulative input budget
+is enforced independently and includes cached input.
 
 The extension control plane separates four facts that must not be conflated:
 

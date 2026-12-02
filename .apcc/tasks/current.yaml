@@ -1,0 +1,560 @@
+items:
+  - id: docs-inventory
+    name: 核对源码与文档覆盖
+    summary: 按导出类型、路由与运行配置建立可检查的覆盖清单。
+    status: done
+    planRef: docs-audit
+    parentTaskId: null
+    countedForProgress: true
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-11-16T20:03:00.685Z
+    updatedAt: 2026-11-16T20:04:00.354Z
+    statusChangedAt: 2026-11-16T20:04:00.354Z
+  - id: docs-onboarding
+    name: 补齐产品理解与上手构建
+    summary: 面向首次使用者说明安装、运行、建模、工具、技能与能力边界。
+    status: done
+    planRef: docs-public
+    parentTaskId: null
+    countedForProgress: true
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-11-16T20:03:00.685Z
+    updatedAt: 2026-11-16T20:11:59.943Z
+    statusChangedAt: 2026-11-16T20:11:59.943Z
+  - id: docs-integrations
+    name: 补齐宿主接入与协议参考
+    summary: 提供 React、会话 SDK、Headless、iframe、鉴权、资产、扩展和所有接口的完整入口。
+    status: done
+    planRef: docs-public
+    parentTaskId: null
+    countedForProgress: true
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-11-16T20:03:00.685Z
+    updatedAt: 2026-11-16T20:22:04.801Z
+    statusChangedAt: 2026-11-16T20:22:04.801Z
+  - id: docs-operations
+    name: 补齐部署与故障处理
+    summary: 说明环境配置、数据库、沙箱网络、后台任务、监控与业务验收。
+    status: done
+    planRef: docs-public
+    parentTaskId: null
+    countedForProgress: true
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-11-16T20:03:00.685Z
+    updatedAt: 2026-11-16T20:23:54.701Z
+    statusChangedAt: 2026-11-16T20:23:54.701Z
+  - id: docs-engineering
+    name: 补齐内部工程指南
+    summary: 明确模块边界、会话不变量、测试、版本、迁移及支持责任。
+    status: done
+    planRef: docs-maintainer
+    parentTaskId: null
+    countedForProgress: true
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-11-16T20:03:00.685Z
+    updatedAt: 2026-11-16T20:31:22.507Z
+    statusChangedAt: 2026-11-16T20:31:22.507Z
+  - id: docs-validation
+    name: 验证示例、引用与文档站
+    summary: 73 份文档/README、292 个本地链接、59 项导航、11 个 JSON 与示例/站点类型通过；36 页静态站、1964 处渲染链接、搜索/复制/图示/窄屏与公开隔离通过；证据见 docs/internal/docs-overhaul-2026-11-17.md。
+    status: done
+    planRef: docs-maintainer
+    parentTaskId: null
+    countedForProgress: true
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-11-16T20:03:00.685Z
+    updatedAt: 2026-11-16T20:48:53.025Z
+    statusChangedAt: 2026-11-16T20:48:53.025Z
+  - id: align-session-steer-wire
+    name: 统一 Session steer 客户端与服务端契约
+    summary: 已补齐 operationKind，expectedTurnId 与完整 preferences 设为必填；正确解析嵌套回执并映射 ambiguous。Contracts/Client 产物与文档同步，60 项相关回归、根类型检查、文档检查和 36 页静态站构建通过；未推送或部署。
+    status: done
+    planRef: maintenance-followups
+    parentTaskId: null
+    countedForProgress: false
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-11-16T20:43:56.236Z
+    updatedAt: 2026-11-16T21:04:58.690Z
+    statusChangedAt: 2026-11-16T21:04:58.690Z
+  - id: assess-existing-dependency-alerts
+    name: 评估既有依赖审计告警
+    summary: alpha.15 上线构建复现 Next.js 16.4.3 补丁安全告警，复跑构建及嵌入检查通过。npm 审计提示 16.4.6，待执行补丁升级与部署回归。另核对其余运行时依赖告警。
+    status: pending
+    planRef: maintenance-followups
+    parentTaskId: null
+    countedForProgress: false
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-11-16T20:43:56.389Z
+    updatedAt: 2026-11-29T04:23:51.422Z
+    statusChangedAt: 2026-11-16T20:43:56.389Z
+  - id: assess-tanliang-feedback-20261117
+    name: 评估探量最新集成反馈
+    summary: 已对照最新反馈、宿主实现与官方 alpha.13 归档：确认四类 UI 扩展缺口和宿主文件外部引用/准备契约缺口；Host Capability 已有只需部署登记；welcome/reset 属正式交付缺口，容量故障有证据但根因待核。内部评估已归档，33 项既有相关测试与文档检查通过；未改业务代码或部署。
+    status: done
+    planRef: maintenance-followups
+    parentTaskId: null
+    countedForProgress: false
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-11-16T22:14:04.916Z
+    updatedAt: 2026-11-16T22:17:38.310Z
+    statusChangedAt: 2026-11-16T22:17:38.310Z
+  - id: host-skill-storage
+    name: 实现外部 Skill 发布与引用
+    summary: 已实现标准 Skill 内容寻址存储、宿主/租户/签发者隔离、发布/检查 API 和服务端 SDK；正文不进入 JWT，独立保留，冷读与缓存受限。
+    status: done
+    planRef: host-integration
+    parentTaskId: null
+    countedForProgress: true
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-11-16T22:40:43.544Z
+    updatedAt: 2026-11-16T22:48:03.319Z
+    statusChangedAt: 2026-11-16T22:48:03.319Z
+  - id: host-skill-runtime
+    name: 落地沙箱文件准备与复用
+    summary: 大于 1 MiB 的标准包已通过 Eve 原生文件准备与固定版本回归；缓存与冷读受限，空闲沙箱可在容量压力下安全回收，33 项针对性测试通过。
+    status: done
+    planRef: host-integration
+    parentTaskId: null
+    countedForProgress: true
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-11-16T22:40:43.627Z
+    updatedAt: 2026-11-16T22:50:35.706Z
+    statusChangedAt: 2026-11-16T22:50:35.706Z
+  - id: host-embed-ui
+    name: 补齐宿主嵌入 UI 契约
+    summary: 输入提示、审批展示、左侧插槽、容器/侧栏布局及 ref 会话命令完成；两个真实浏览器用例验证桌面/手机、原地切换、原生批准/拒绝/停止与渲染失败回退。
+    status: done
+    planRef: host-integration
+    parentTaskId: null
+    countedForProgress: true
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-11-16T22:40:43.710Z
+    updatedAt: 2026-11-16T23:01:10.402Z
+    statusChangedAt: 2026-11-16T23:01:10.402Z
+  - id: host-delivery
+    name: 验证与宿主交付
+    summary: alpha.14五包候选及SHA256SUMS完成；705项单元中704通过/1跳过，浏览器2项、真实S3与禁网Docker原文检索、SDK独立npm/pnpm消费、隔离Eve/Next构建、文档门禁通过。公开/内部指南和探量迁移反馈同步；未推送、发布或升级共享服务，部署后真实业务联调单列保留。
+    status: done
+    planRef: host-integration
+    parentTaskId: null
+    countedForProgress: true
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-11-16T22:40:43.790Z
+    updatedAt: 2026-11-17T09:10:31.192Z
+    statusChangedAt: 2026-11-17T09:10:31.192Z
+  - id: deploy-host-alpha14
+    name: 部署 alpha.14 宿主能力并交付同批 SDK
+    summary: alpha.14 已上线至独立 r2 release，Web/Eve/mailbox 等 worker active。两库备份已校验；真实 1.68 MB Skill 发布/原文/租户隔离/模型检索、取消后立即再发、reset 新会话/公开删除通过，自建对象与容器已清理。SDK 稳定交付目录及探量反馈已更新；76 份文档检查和 doctor 通过。保留既有 HTTP/依赖安全待办，未修改宿主业务 gateway/SDK 或发布 GitHub。
+    status: done
+    planRef: host-integration
+    parentTaskId: null
+    countedForProgress: true
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-11-17T09:27:01.584Z
+    updatedAt: 2026-11-17T10:01:13.058Z
+    statusChangedAt: 2026-11-17T10:01:13.058Z
+  - id: confirm-reset-retirement
+    name: 修正真实上线验收中的 reset 回执误判
+    summary: 修正 Eve 0.85 服务端 reset 非跟随回执的时序误判，等待完整 session.ended；拒绝/失败与截断流不伪装成功。25 项针对性回归、根类型检查、709 单元（708 通过/1 跳过）及在线真实 reset/删除通过，r2 运行时已部署。
+    status: done
+    planRef: host-integration
+    parentTaskId: deploy-host-alpha14
+    countedForProgress: true
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-11-17T09:46:52.718Z
+    updatedAt: 2026-11-17T09:57:45.835Z
+    statusChangedAt: 2026-11-17T09:57:45.835Z
+  - id: register-host-gateways
+    name: 完成探量网关部署登记并保留旧宿主路由
+    summary: 已在实际运行环境合并 muses/tanliang 注册表并仅重启 Open-Agent；旧映射等价、进程生效、HMAC 发现/只读调用及跨租户/owner 拒绝、真实模型会话路由与策略过滤通过；隔离数据/会话清理，docs:check 通过。探量业务开关仍 false，启用及审批写入由宿主侧联调；证据见 docs/internal/host-alpha14-deployment-2026-11-17.md。
+    status: done
+    planRef: host-integration
+    parentTaskId: null
+    countedForProgress: true
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-11-17T10:13:34.594Z
+    updatedAt: 2026-11-17T10:31:21.117Z
+    statusChangedAt: 2026-11-17T10:31:21.117Z
+  - id: optimize-session-hydration-traffic
+    name: 优化会话恢复流量与增量事件体积
+    summary: 已实现按源行续读的压缩历史窗口与工具增量批处理。样本历史 13,201 条压缩为 178 条，核对消息与工具调用一致，完成 PostgreSQL、浏览器、单元及文档检查。
+    status: done
+    planRef: maintenance-followups
+    parentTaskId: null
+    countedForProgress: true
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-11-20T09:28:33.648Z
+    updatedAt: 2026-11-20T12:43:41.167Z
+    statusChangedAt: 2026-11-20T12:43:41.167Z
+  - id: optimize-live-message-rendering
+    name: 优化长会话流式响应渲染
+    summary: 按轮次索引 Eve 事件，复用历史消息与 Markdown 渲染，减少高频工具参数增量带来的主线程阻塞。120 轮长会话压力用例、22 项 Chromium 回归、46 项单元测试、Agent UI SDK 构建和恢复配置后的根类型检查通过。线上真实会话尚待验证。
+    status: done
+    planRef: maintenance-followups
+    parentTaskId: null
+    countedForProgress: true
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-11-22T18:55:21.747Z
+    updatedAt: 2026-11-24T12:37:19.928Z
+    statusChangedAt: 2026-11-24T12:37:19.928Z
+  - id: deploy-live-message-rendering
+    name: 上线长会话流式渲染与恢复优化
+    summary: 生产候选 7 项 Chromium 测试通过；已切换 open-agent-preview.service 至 live-rendering-20261124，公开入口及静态资源验证通过，公开入口 120 轮合成流压力用例通过，真实测试会话跨切换读取历史并续聊成功。
+    status: done
+    planRef: maintenance-followups
+    parentTaskId: optimize-live-message-rendering
+    countedForProgress: true
+    owner: null
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-11-24T12:44:08.412Z
+    updatedAt: 2026-11-24T12:49:06.620Z
+    statusChangedAt: 2026-11-24T12:49:06.620Z
+  - id: model-usage-accuracy
+    name: 修正上下文用量读数
+    summary: 按 Eve 实报用量展示最近普通模型输入和累计用量，移除字符串估算。分页时标明已加载范围，浏览器验证完整历史、分页及会话切换。
+    status: done
+    planRef: maintenance-followups
+    parentTaskId: null
+    countedForProgress: true
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-11-25T12:07:11.144Z
+    updatedAt: 2026-11-25T12:40:25.216Z
+    statusChangedAt: 2026-11-25T12:40:25.216Z
+  - id: model-cache-diagnostics
+    name: 定位长上下文缓存命中骤降
+    summary: 隔离 Eve 和线上独立会话均未复现已预热后的骤降。线上约 185k 输入的四轮八次真实调用保留上一请求的完整前缀，缓存键和配置指纹稳定，后三轮首调读取比例超过 99.7%。生产诊断已启用并采到原始用量和网关请求 ID。下一次骤降用其对应 ID 核对实际渠道、转发请求和上游响应。历史异常缺这些记录，根因待定。
+    status: in_progress
+    planRef: maintenance-followups
+    parentTaskId: null
+    countedForProgress: true
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-11-25T12:07:37.096Z
+    updatedAt: 2026-11-25T14:01:35.232Z
+    statusChangedAt: 2026-11-25T12:07:37.096Z
+  - id: deploy-model-cache-diagnostics
+    name: 上线用量修正和缓存追踪并复验
+    summary: 新版已上线。完整 Eve 构建、Docker 模板预检、公开入口与嵌入头部、浏览器发送与刷新、两套数据库及资产探针均已验收。线上独立长会话完成四轮真实 bash，八次调用的请求指纹和原始缓存读数已关联。保留回滚配置和限量本机诊断。
+    status: done
+    planRef: maintenance-followups
+    parentTaskId: model-cache-diagnostics
+    countedForProgress: true
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-11-25T13:43:42.725Z
+    updatedAt: 2026-11-25T14:01:35.119Z
+    statusChangedAt: 2026-11-25T14:01:35.119Z
+  - id: optimize-base-instructions-context-window
+    name: 精简基础指令并调整默认模型上下文窗口
+    summary: 基础指令按 o200k_base 从 866 降至 336 token。独立版 GPT-6.1 Sol 窗口为 256000 token，同模型的既有独立版会话跟随部署窗口，宿主使用快照。256k 固定模型续跑完成两次压缩，35 项断言通过。固定回归 16 项通过，单测 712 通过、1 跳过，类型与文档检查通过。探量建议将约 1968 token 的常驻提案 Schema 改为通过已授予的宿主能力按需发现。
+    status: done
+    planRef: maintenance-followups
+    parentTaskId: null
+    countedForProgress: true
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-11-27T12:01:12.142Z
+    updatedAt: 2026-11-27T12:06:53.460Z
+    statusChangedAt: 2026-11-27T12:06:53.460Z
+  - id: deploy-base-instructions-context-window
+    name: 上线精简基础指令与 256k 窗口
+    summary: open-agent-preview 已切换到 context-window-20261127。公开入口和 Eve health 正常，真实浏览器验证新会话及切换前创建的同模型会话均可回复并显示 256k，刷新保留会话历史和用量。旧版本及 systemd 配置已保留。
+    status: done
+    planRef: maintenance-followups
+    parentTaskId: optimize-base-instructions-context-window
+    countedForProgress: true
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-11-27T14:24:34.904Z
+    updatedAt: 2026-11-27T14:28:04.120Z
+    statusChangedAt: 2026-11-27T14:28:04.120Z
+  - id: route-muses-host-tools-to-4732
+    name: 将 Muses 宿主网关路由切至 4732
+    summary: 将 Open-Agent 运行环境中的 Muses 网关 URL 切至 4732，保留 Tanliang 4730；重启后核验进程实际加载的路由映射及 Web/能力端点响应。
+    status: done
+    planRef: maintenance-followups
+    parentTaskId: null
+    countedForProgress: true
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-11-27T18:16:02.718Z
+    updatedAt: 2026-11-27T18:25:39.310Z
+    statusChangedAt: 2026-11-27T18:25:39.310Z
+  - id: host-turn-deliverables
+    name: 宿主成品接入轮内交付区
+    summary: SDK 0.1.0-alpha.15 提供通用宿主交付回执、回复归属、刷新恢复、默认卡和自定义渲染器。已移除生产配置中的宿主队列前缀特判。95 项定向单测、4 项浏览器测试、类型检查和文档校验通过。
+    status: done
+    planRef: maintenance-followups
+    parentTaskId: null
+    countedForProgress: true
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-11-29T03:55:13.990Z
+    updatedAt: 2026-11-29T04:09:30.860Z
+    statusChangedAt: 2026-11-29T04:09:30.860Z
+  - id: deploy-host-turn-deliverables
+    name: 上线通用轮内交付服务
+    summary: 已上线 Open Agent 0.1.0-alpha.15 和 Muses Web，迁移 0024 已登记。公网 Eve/Web、嵌入策略及真实账号两版文稿交付、刷新、下载和匿名拒绝通过。保留回退构建和配置，Muses 反馈文档已更新。
+    status: done
+    planRef: maintenance-followups
+    parentTaskId: host-turn-deliverables
+    countedForProgress: true
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-11-29T04:11:56.010Z
+    updatedAt: 2026-11-29T04:23:51.521Z
+    statusChangedAt: 2026-11-29T04:23:51.521Z
+  - id: investigate-host-context-compaction
+    name: 排查宿主长会话上下文压缩
+    summary: 已核对线上 Eve 原始事件和持久状态。宿主 128,000 窗口生效，编译清单仍用 0.9，含 clientContext 的轮次缺失模型实报输入基线。会话没有发起压缩，累计输入 1,009,573 触发 1,000,000 预算，原始事件离线回放确认 SDK 两处呈现同一终态。
+    status: done
+    planRef: maintenance-followups
+    parentTaskId: null
+    countedForProgress: true
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-11-29T09:34:30.649Z
+    updatedAt: 2026-11-29T09:56:09.492Z
+    statusChangedAt: 2026-11-29T09:56:09.492Z
+  - id: fix-host-context-compaction
+    name: 修复宿主会话压缩与失败提示
+    summary: 宿主主会话压缩比例生效，轮内压缩保留客户端上下文并在审批后继续。累计输入超限仅显示一条提示。已通过 SDK 构建、类型、文档、单元和确定性回归验证，待发布共享服务及宿主 UI SDK。
+    status: done
+    planRef: maintenance-followups
+    parentTaskId: null
+    countedForProgress: true
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-11-29T10:17:03.527Z
+    updatedAt: 2026-11-29T10:26:49.442Z
+    statusChangedAt: 2026-11-29T10:26:49.442Z
+  - id: deploy-host-context-compaction
+    name: 上线宿主上下文压缩修复并反馈 Muses
+    summary: 公网 3100 已切换到 host-context-compaction-20261129，Web Build ID 9KZt8fbJ-S8a8TfEkrMUo。Web、Eve、Muses 嵌入源及合成宿主会话跨重启续聊通过。已保留上版回退配置并更新 Muses 反馈。Muses 长会话与 UI SDK 验收由宿主侧跟踪。
+    status: done
+    planRef: maintenance-followups
+    parentTaskId: fix-host-context-compaction
+    countedForProgress: true
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-11-29T10:29:28.857Z
+    updatedAt: 2026-11-29T10:34:59.044Z
+    statusChangedAt: 2026-11-29T10:34:59.044Z
+  - id: restore-long-turn-first-page
+    name: 恢复超长轮次的历史首屏并交付宿主 SDK
+    summary: 修复已完成长轮次的空白首屏。SDK 有界自动补读，支持继续加载和重试，补读保留会话归属与保存修订。桌面、移动浏览器和存储并发回归已通过。alpha.16 五个宿主 SDK 与 SHA256SUMS 已交付至 /root/projects/open-agent-releases/sdk-v0.1.0-alpha.16/，Muses 反馈已更新。
+    status: done
+    planRef: maintenance-followups
+    parentTaskId: null
+    countedForProgress: true
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-11-30T14:57:52.577Z
+    updatedAt: 2026-11-30T16:18:36.392Z
+    statusChangedAt: 2026-11-30T16:18:36.392Z
+  - id: fix-batched-approval-progression
+    name: 修复并行审批停留在已提交项
+    summary: 前端依据 Eve 接纳与结算逐项推进审批。宿主浏览器回归覆盖切换、刷新、拒收、失败重试及停止控件。SDK alpha.17 已在 Muses Web 4732 上线，原受影响会话待原账号复验。
+    status: done
+    planRef: maintenance-followups
+    parentTaskId: null
+    countedForProgress: true
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-11-30T16:25:49.861Z
+    updatedAt: 2026-11-30T18:46:33.410Z
+    statusChangedAt: 2026-11-30T16:36:10.108Z
+  - id: reclaim-rebuildable-disk-cache
+    name: 清理可重建缓存释放磁盘
+    summary: 清理 npm 下载缓存、闲置 Docker 构建缓存、DNF 缓存、旧 Playwright 下载与 Vite 缓存。根盘可用空间由 0 增至约 1.1 GiB。恢复因磁盘写满退出的三套 PostgreSQL 容器，重启 Muses Web，核对 Open Agent、Eve、Muses 与对象存储健康端点。
+    status: done
+    planRef: maintenance-followups
+    parentTaskId: null
+    countedForProgress: true
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-11-30T17:36:09.709Z
+    updatedAt: 2026-11-30T17:39:46.353Z
+    statusChangedAt: 2026-11-30T17:39:46.353Z
+  - id: deploy-muses-sdk-alpha17
+    name: 上线 Muses 宿主 SDK alpha.17
+    summary: Muses 4732 已上线 SDK alpha.17，Build ID Q3WiRPGvPPOxW6jQysHxb。公网验证测试账号登录、Eve 连通、会话桌面直达及窄屏刷新。原受影响会话待原账号复验，反馈和回退记录已更新。
+    status: done
+    planRef: maintenance-followups
+    parentTaskId: fix-batched-approval-progression
+    countedForProgress: true
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-11-30T17:42:06.950Z
+    updatedAt: 2026-11-30T18:46:33.307Z
+    statusChangedAt: 2026-11-30T18:46:33.307Z
+  - id: host-composer-history-session-config
+    name: 修复宿主输入框、历史分页和会话配置缺口
+    summary: 已补齐宿主附件与模型插槽、用户消息换行、历史体积与阅读位置、已有会话配置更新。通过浏览器、类型检查、PostgreSQL 和本地配置接口验证。上线及 Muses 公网联调另行记录。
+    status: done
+    planRef: maintenance-followups
+    parentTaskId: null
+    countedForProgress: true
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-12-01T15:15:14.589Z
+    updatedAt: 2026-12-01T15:43:31.459Z
+    statusChangedAt: 2026-12-01T15:43:31.459Z
+  - id: host-runtime-config-references
+    name: 宿主运行配置注册与版本切换
+    summary: 交付不可变配置注册、短 JWT 引用、同会话按轮切换与 Muses 接入验收说明。
+    status: done
+    planRef: host-integration
+    parentTaskId: null
+    countedForProgress: true
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-12-01T15:58:24.701Z
+    updatedAt: 2026-12-01T16:34:05.602Z
+    statusChangedAt: 2026-12-01T16:34:05.602Z
+  - id: deploy-host-runtime-config-references
+    name: 上线宿主运行配置注册与历史修复
+    summary: 发布共享 3100 服务，备份并应用产品迁移，验收短引用和旧会话兼容，更新 Muses 反馈。
+    status: done
+    planRef: host-integration
+    parentTaskId: null
+    countedForProgress: true
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-12-01T16:58:00.694Z
+    updatedAt: 2026-12-01T17:05:13.022Z
+    statusChangedAt: 2026-12-01T17:05:13.022Z
+  - id: fix-history-first-page-turn-boundary
+    name: 修复长会话历史首屏空白
+    summary: 首批历史按最近可见轮次及接纳依赖恢复，覆盖宿主 alpha.17 和当前投影路径、源位置缺口、待审批与分页合并。PostgreSQL 回归、存储单测及类型检查通过。源码待服务发布。
+    status: done
+    planRef: maintenance-followups
+    parentTaskId: null
+    countedForProgress: true
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-12-02T11:34:26.620Z
+    updatedAt: 2026-12-02T11:42:06.431Z
+    statusChangedAt: 2026-12-02T11:42:06.431Z
+  - id: deploy-history-first-page-turn-boundary
+    name: 上线长会话首屏修复
+    summary: 3100 已部署 history-first-page-20261202，Web Build ID K-kS5D_CSLs6oUMmI2FZX。Eve、嵌入页及线上隔离会话的两种 SDK 请求已验证。Muses 反馈及依赖升级任务已交接。
+    status: done
+    planRef: maintenance-followups
+    parentTaskId: fix-history-first-page-turn-boundary
+    countedForProgress: true
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-12-02T11:47:07.684Z
+    updatedAt: 2026-12-02T11:51:47.715Z
+    statusChangedAt: 2026-12-02T11:51:47.715Z
+  - id: deliver-host-sdk-alpha18
+    name: 交付宿主 SDK alpha.18
+    summary: alpha.18 五个本地安装归档已交付。npm、无界面 npm 和 pnpm 安装、38 项定向单测及 TypeScript 检查通过。Muses 四个归档和校验摘要已就位，升级待宿主执行。
+    status: done
+    planRef: maintenance-followups
+    parentTaskId: null
+    countedForProgress: true
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-12-02T11:54:50.686Z
+    updatedAt: 2026-12-02T11:57:57.645Z
+    statusChangedAt: 2026-12-02T11:57:57.645Z
+  - id: https-publication-previews
+    name: 修复 Agent 交付的 HTTPS 发布与历史预览
+    summary: 生产已切换到可配置的 HTTPS 文件与网站入口。验证签名校验、页面资源加载及 Muses 历史卡按制品 ID 恢复。
+    status: done
+    planRef: maintenance-followups
+    parentTaskId: null
+    countedForProgress: true
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-12-02T13:05:51.506Z
+    updatedAt: 2026-12-02T13:28:39.936Z
+    statusChangedAt: 2026-12-02T13:28:39.936Z
+  - id: context-compaction-chat-notice
+    name: 在聊天区显示上下文压缩状态
+    summary: 聊天区由 Eve 压缩事件显示处理中、完成、失败和停止状态。SDK 构建、41 项展示单测及 Chromium 实时、停止、刷新和普通聊天与工具回归通过。
+    status: done
+    planRef: maintenance-followups
+    parentTaskId: null
+    countedForProgress: true
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-12-02T13:39:15.936Z
+    updatedAt: 2026-12-02T14:17:47.739Z
+    statusChangedAt: 2026-12-02T14:17:47.739Z
+  - id: publish-eve-baseline-alpha20
+    name: 发布 Eve 升级前的 alpha.20 基线
+    summary: 复核当前源码和 SDK，统一版本，验证 GitHub CI、发布归档及沙箱镜像，作为下一轮 Eve 升级的比较基线。
+    status: in_progress
+    planRef: maintenance-followups
+    parentTaskId: null
+    countedForProgress: true
+    owner: codex-maintainer
+    pinned: false
+    pinnedReason: null
+    createdAt: 2026-12-02T15:05:59.288Z
+    updatedAt: 2026-12-02T15:05:59.288Z
+    statusChangedAt: 2026-12-02T15:05:59.288Z

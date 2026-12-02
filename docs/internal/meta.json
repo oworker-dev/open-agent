@@ -1,0 +1,19 @@
+{
+  "title": "维护者文档",
+  "pages": [
+    "index",
+    "architecture",
+    "development",
+    "runtime-invariants",
+    "testing",
+    "operations",
+    "releases",
+    "documentation",
+    "support",
+    "tanliang-feedback-assessment-2026-11-17",
+    "host-integration-delivery-2026-11-17",
+    "host-runtime-config-handoff-2026-12-02",
+    "docs-overhaul-2026-11-17",
+    "history"
+  ]
+}

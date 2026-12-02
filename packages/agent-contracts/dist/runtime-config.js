@@ -70,7 +70,7 @@ function parseExtensions(value) {
     return value.map((item) => {
         if (!isRecord(item))
             throw invalid("extensions contains an invalid entry");
-        assertOnlyKeys(item, ["description", "id", "kind", "label", "mcp", "skill", "version"], "extension");
+        assertOnlyKeys(item, ["description", "id", "kind", "label", "mcp", "skill", "skillRef", "version"], "extension");
         const id = extensionId(item.id, "extension.id");
         const version = extensionVersion(item.version, "extension.version");
         const kind = item.kind === "skill" || item.kind === "mcp" ? item.kind : invalid("extension.kind is invalid");
@@ -82,15 +82,18 @@ function parseExtensions(value) {
         const description = text(item.description, "extension.description", 2_000);
         const skill = item.skill === undefined
             ? undefined
-            : parseSkill(item.skill);
+            : parseAgentRuntimeSkillPackage(item.skill);
+        const skillRef = item.skillRef === undefined ? undefined : parseAgentRuntimeSkillReference(item.skillRef);
         const mcp = item.mcp === undefined
             ? undefined
             : parseMcp(item.mcp);
-        if (kind === "skill" && !skill)
+        if (kind === "skill" && !skill && !skillRef)
             throw invalid(`skill extension ${key} is missing content`);
         if (kind === "mcp" && !mcp)
             throw invalid(`MCP extension ${key} is missing endpoint`);
-        if (kind === "skill" && mcp || kind === "mcp" && skill) {
+        if (skill && skillRef)
+            throw invalid(`extension ${key} must use either skill or skillRef`);
+        if (kind === "skill" && mcp || kind === "mcp" && (skill || skillRef)) {
             throw invalid(`extension ${key} contains content for the wrong kind`);
         }
         return {
@@ -100,11 +103,29 @@ function parseExtensions(value) {
             label,
             description,
             ...(skill ? { skill } : {}),
+            ...(skillRef ? { skillRef } : {}),
             ...(mcp ? { mcp } : {}),
         };
     });
 }
-function parseSkill(value) {
+export function parseAgentRuntimeSkillReference(value) {
+    if (!isRecord(value))
+        throw invalid("skillRef must be an object");
+    assertOnlyKeys(value, ["sha256"], "skillRef");
+    if (typeof value.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(value.sha256)) {
+        throw invalid("skillRef.sha256 must be a lowercase SHA-256 digest");
+    }
+    return { sha256: value.sha256 };
+}
+/** Published packages have separate bounds; the inline JWT allowance stays small. */
+export const AGENT_STORED_SKILL_LIMITS = {
+    packageBytes: 32 * 1024 * 1024,
+    fileBytes: 16 * 1024 * 1024,
+    fileCount: 1024,
+    requestBytes: 48 * 1024 * 1024,
+};
+export function parseAgentRuntimeSkillPackage(value, storage = "inline") {
+    const packageLimit = storage === "stored" ? AGENT_STORED_SKILL_LIMITS.packageBytes : MAX_SKILL_PACKAGE_BYTES;
     if (!isRecord(value))
         throw invalid("extension.skill must be an object");
     assertOnlyKeys(value, ["files", "license", "markdown", "metadata"], "extension.skill");
@@ -120,13 +141,13 @@ function parseSkill(value) {
         : stringRecord(value.metadata, "extension.skill.metadata", 32, 4_096);
     const files = value.files === undefined
         ? undefined
-        : parseSkillFiles(value.files);
+        : parseSkillFiles(value.files, storage);
     let packageBytes = utf8ByteLength(markdown);
     for (const [path, file] of Object.entries(files ?? {})) {
         const bytes = skillFileByteLength(file);
         packageBytes += bytes;
-        if (packageBytes > MAX_SKILL_PACKAGE_BYTES) {
-            throw invalid(`extension.skill package exceeds ${MAX_SKILL_PACKAGE_BYTES} bytes`);
+        if (packageBytes > packageLimit) {
+            throw invalid(`extension.skill package exceeds ${packageLimit} bytes`);
         }
         if (path === "SKILL.md") {
             throw invalid('extension.skill.files must not contain "SKILL.md"');
@@ -134,8 +155,8 @@ function parseSkill(value) {
     }
     packageBytes += license === undefined ? 0 : utf8ByteLength(license);
     packageBytes += metadata === undefined ? 0 : utf8ByteLength(JSON.stringify(metadata));
-    if (packageBytes > MAX_SKILL_PACKAGE_BYTES) {
-        throw invalid(`extension.skill package exceeds ${MAX_SKILL_PACKAGE_BYTES} bytes`);
+    if (packageBytes > packageLimit) {
+        throw invalid(`extension.skill package exceeds ${packageLimit} bytes`);
     }
     return {
         markdown,
@@ -149,22 +170,23 @@ const MAX_SKILL_FILE_COUNT = 128;
 const MAX_SKILL_FILE_PATH_LENGTH = 512;
 const MAX_SKILL_FILE_BYTES = 256 * 1024;
 const MAX_SKILL_PACKAGE_BYTES = 1024 * 1024;
-const MAX_SKILL_FILE_BASE64_CHARS = Math.ceil(MAX_SKILL_FILE_BYTES / 3) * 4;
 const EXTENSION_ID_PATTERN = /^[a-z0-9][a-z0-9._-]*$/u;
 const EXTENSION_VERSION_PATTERN = /^[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?$/u;
-function parseSkillFiles(value) {
+function parseSkillFiles(value, storage) {
+    const fileLimit = storage === "stored" ? AGENT_STORED_SKILL_LIMITS.fileBytes : MAX_SKILL_FILE_BYTES;
+    const countLimit = storage === "stored" ? AGENT_STORED_SKILL_LIMITS.fileCount : MAX_SKILL_FILE_COUNT;
     if (!isRecord(value))
         throw invalid("extension.skill.files must be an object");
     const entries = Object.entries(value);
-    if (entries.length > MAX_SKILL_FILE_COUNT) {
-        throw invalid(`extension.skill.files must contain at most ${MAX_SKILL_FILE_COUNT} files`);
+    if (entries.length > countLimit) {
+        throw invalid(`extension.skill.files must contain at most ${countLimit} files`);
     }
     const files = {};
     for (const [path, content] of entries) {
         assertSkillFilePath(path);
         if (typeof content === "string") {
-            if (utf8ByteLength(content) > MAX_SKILL_FILE_BYTES) {
-                throw invalid(`extension.skill file ${path} exceeds ${MAX_SKILL_FILE_BYTES} bytes`);
+            if (utf8ByteLength(content) > fileLimit) {
+                throw invalid(`extension.skill file ${path} exceeds ${fileLimit} bytes`);
             }
             defineOwn(files, path, content);
             continue;
@@ -174,14 +196,26 @@ function parseSkillFiles(value) {
         }
         assertOnlyKeys(content, ["data", "encoding"], `extension.skill file ${path}`);
         if (content.encoding !== "base64" || typeof content.data !== "string" ||
-            content.data.length > MAX_SKILL_FILE_BASE64_CHARS || !isBase64(content.data)) {
+            content.data.length > Math.ceil(fileLimit / 3) * 4 || !isBase64(content.data)) {
             throw invalid(`extension.skill file ${path} must contain valid base64 data`);
         }
-        if (base64ByteLength(content.data) > MAX_SKILL_FILE_BYTES) {
-            throw invalid(`extension.skill file ${path} exceeds ${MAX_SKILL_FILE_BYTES} bytes`);
+        if (base64ByteLength(content.data) > fileLimit) {
+            throw invalid(`extension.skill file ${path} exceeds ${fileLimit} bytes`);
         }
         defineOwn(files, path, { data: content.data, encoding: "base64" });
     }
+    const paths = new Set(entries.map(([path]) => path.toLowerCase()));
+    for (const [path] of entries) {
+        if (path.toLowerCase() === "skill.md")
+            throw invalid('files must not contain SKILL.md');
+        const segments = path.toLowerCase().split("/");
+        for (let index = 1; index < segments.length; index++) {
+            if (paths.has(segments.slice(0, index).join("/")))
+                throw invalid("Skill file paths overlap");
+        }
+    }
+    if (paths.size !== entries.length)
+        throw invalid("Skill file paths must be unique ignoring case");
     return files;
 }
 function assertSkillFilePath(path) {
@@ -199,7 +233,7 @@ function skillFileByteLength(file) {
     return typeof file === "string" ? utf8ByteLength(file) : base64ByteLength(file.data);
 }
 function isBase64(value) {
-    return /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value);
+    return value.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(value);
 }
 function base64ByteLength(value) {
     if (value.length === 0)

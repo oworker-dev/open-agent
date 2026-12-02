@@ -5,6 +5,7 @@ import {
   isAgentReasoningLevelForModel,
   resolveAgentRuntimeConfig,
 } from "../../lib/agent-runtime-config.ts";
+import { resolveAuthenticatedRuntimeConfig } from "../../server/data/runtime-config-resolution.ts";
 import { parseAgentRunPolicy } from "./run-policy.ts";
 import type { AgentRunPolicy } from "@oworker/open-agent-contracts/agent-run";
 
@@ -12,7 +13,7 @@ import type { AgentRunPolicy } from "@oworker/open-agent-contracts/agent-run";
 // bearer credentials and arbitrary Host attributes never enter the mailbox.
 const ATTRIBUTE_NAMES = [
   "actorType", "tenantId", "hostId", "agentHostId", "agentHostScope",
-  "agentRuntimeConfig", "agentRunPolicy", "agentRunId", "agentProfileId",
+  "agentRuntimeConfig", "agentRuntimeConfigRef", "agentRunPolicy", "agentRunId", "agentProfileId",
   "agentProfileVersion", "agentCorrelationId", "agentUpstreamTraceParent",
 ] as const;
 
@@ -65,19 +66,21 @@ export function parseMailboxSessionAuth(
   }
 }
 
-export function mailboxSessionAuth(input: AgentSessionOwner & {
+export async function mailboxSessionAuth(input: AgentSessionOwner & {
   readonly callerAuth?: SessionAuthContext;
   readonly executionMode?: AgentRunPolicy["executionMode"];
   readonly itemId: string;
   readonly modelId?: string;
   readonly reasoning?: string;
-}): SessionAuthContext {
+}, usesRegisteredConfig = false): Promise<SessionAuthContext> {
   const caller = input.callerAuth ? snapshotMailboxSessionAuth(input.callerAuth, input) : undefined;
-  const config = resolveAgentRuntimeConfig(caller?.attributes ?? {});
-  const model = input.modelId ? findAgentRuntimeModel(config, input.modelId) : undefined;
-  if (input.modelId && !model) throw new Error("The mailbox model is not published by this runtime.");
-  if (model && input.reasoning && !isAgentReasoningLevelForModel(model, input.reasoning)) {
-    throw new Error("The mailbox reasoning level is not supported by this model.");
+  if (!usesRegisteredConfig && input.modelId) {
+    const config = caller ? await resolveAuthenticatedRuntimeConfig(caller) : resolveAgentRuntimeConfig(undefined);
+    const model = findAgentRuntimeModel(config, input.modelId);
+    if (!model) throw new Error("The mailbox model is not published by this runtime.");
+    if (input.reasoning && !isAgentReasoningLevelForModel(model, input.reasoning)) {
+      throw new Error("The mailbox reasoning level is not supported by this model.");
+    }
   }
   const policy = caller?.attributes.agentRunPolicy;
   return {
@@ -88,7 +91,7 @@ export function mailboxSessionAuth(input: AgentSessionOwner & {
       tenantId: input.tenantId,
       agentMailboxItemId: input.itemId,
       agentMailboxDispatch: "1",
-      ...(model ? { agentModelId: model.id } : {}),
+      ...(input.modelId ? { agentModelId: input.modelId } : {}),
       ...(input.reasoning ? { agentReasoning: input.reasoning } : {}),
       ...(input.executionMode ? {
         agentRunPolicy: JSON.stringify({

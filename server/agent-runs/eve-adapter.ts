@@ -29,7 +29,7 @@ export async function startEveAgentRun(
     runId,
     input.correlationId,
     input.profile,
-    input.policy,
+    input.policyOverrides ?? input.policy,
   ).sessions.create({
     ...(input.clientContext ? { clientContext: input.clientContext } : {}),
     message: input.message,

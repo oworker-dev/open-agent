@@ -58,7 +58,7 @@ export function publicationOwnerFromAuth(
   return sessionOwnerFromAuth(auth);
 }
 
-function sessionIdFromRequest(request: Request): string | undefined {
+export function sessionIdFromRequest(request: Request): string | undefined {
   const pathname = new URL(request.url).pathname;
   const match = /^\/eve\/v1\/session\/([^/]+)(?:\/|$)/.exec(pathname);
   if (!match?.[1]) return undefined;

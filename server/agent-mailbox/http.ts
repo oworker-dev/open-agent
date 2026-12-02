@@ -5,6 +5,7 @@ import {
   isAgentReasoningLevelForModel,
 } from "../../lib/agent-runtime-config.ts";
 import type { AgentMailboxItem } from "../data/agent-mailbox-store.ts";
+import { createSessionConfigurationStore, usesRegisteredRuntimeConfig } from "../data/session-configuration-store.ts";
 import type {
   AgentSessionOwner,
   AgentSessionOwnershipStore,
@@ -34,7 +35,12 @@ export async function enqueueAgentMailboxHttpRequest(options: {
   } catch {
     return problem(400, "invalid_json", "The mailbox request must be valid JSON.", options.setCookie);
   }
-  const parsed = parseEnqueueRequest(value, options.runtimeConfig);
+  const row = options.callerAuth?.authenticator === "host-jwt" && isRecord(value) && validText(value.sessionId)
+    ? await createSessionConfigurationStore()?.read(value.sessionId, options.owner) : undefined;
+  if (row?.runtime_config_host_id && row.runtime_config_host_id !== options.callerAuth?.attributes.hostId) {
+    return problem(404, "agent_session_not_found", "The Agent session was not found.", options.setCookie);
+  }
+  const parsed = parseEnqueueRequest(value, usesRegisteredRuntimeConfig(row) ? undefined : options.runtimeConfig);
   if (!parsed.ok) {
     return problem(400, "mailbox_request_invalid", parsed.error, options.setCookie);
   }
@@ -93,7 +99,7 @@ export async function enqueueAgentMailboxHttpRequest(options: {
 
 function parseEnqueueRequest(
   value: unknown,
-  config: AgentRuntimeConfigSnapshot,
+  config: AgentRuntimeConfigSnapshot | undefined,
 ): { readonly ok: false; readonly error: string } | {
   readonly ok: true;
   readonly value: Parameters<typeof enqueueAgentMailboxMessage>[0] extends infer T
@@ -145,13 +151,15 @@ function parseEnqueueRequest(
   const reasoning = value.preferences.reasoning;
   const executionMode = value.preferences.executionMode;
   if (
-    !validText(modelId) ||
-    !validText(reasoning) ||
+    !validText(modelId) || modelId.length > 160 ||
+    !validText(reasoning) || reasoning.length > 16 ||
     executionMode !== "automation" && executionMode !== "cautious" && executionMode !== "standard"
   ) return { error: "The Agent preference snapshot is invalid.", ok: false };
-  const model = findAgentRuntimeModel(config, modelId);
-  if (!model || !isAgentReasoningLevelForModel(model, reasoning)) {
-    return { error: "The selected Agent model or reasoning level is not published.", ok: false };
+  if (config) {
+    const model = findAgentRuntimeModel(config, modelId);
+    if (!model || !isAgentReasoningLevelForModel(model, reasoning)) {
+      return { error: "The selected Agent model or reasoning level is not published.", ok: false };
+    }
   }
   return {
     ok: true,

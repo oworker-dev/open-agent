@@ -73,9 +73,7 @@ const filesystemQuotaLocks = new Map<string, Promise<void>>();
 const filesystemLifecycleLocks = new Map<string, Promise<void>>();
 
 /**
- * Host bootstrap hook. Muses or another deployment can register an S3/R2/GCS
- * implementation before serving requests; the Open Agent kernel does not
- * import that host's SDK or credential vault.
+ * Host bootstrap hook for registering an asset store before serving requests.
  */
 export function configureAssetStore(store: AssetStore): void {
   closeBuiltInS3AssetStore();

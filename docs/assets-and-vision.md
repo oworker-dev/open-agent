@@ -1,5 +1,7 @@
 # Assets, Uploads, And Vision
 
+> 历史与专题资料：本文保留实现背景和当时证据，可能包含旧版本行为。当前使用方式见[开发者文档](public/index.md)，维护与发布见[内部手册](internal/index.md)，当前任务状态见 APCC。
+
 This document defines the host-neutral contract for user files, generated
 media, sandbox access, and visual understanding. It is deliberately separate
 from the conversation UI and from the Muses domain model. The same contract

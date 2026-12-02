@@ -32,6 +32,7 @@ function respond(request: MockModelRequest) {
   if (task.includes("EVAL_COMPACTION_FILL")) return "COMPACTION_FILL_ACK";
   if (task.includes("EVAL_COMPACTION_MUTATE")) return compactionMutate(request);
   if (task.includes("EVAL_COMPACTION_VERIFY")) return compactionVerify(request);
+  if (task.includes("EVAL_COMPACTION_APPROVAL")) return compactionApproval(request);
   return "EVAL_FIXTURE_UNKNOWN_TASK";
 }
 
@@ -54,6 +55,7 @@ function latestEvalTask(request: MockModelRequest): string {
     "EVAL_COMPACTION_FILL",
     "EVAL_COMPACTION_MUTATE",
     "EVAL_COMPACTION_VERIFY",
+    "EVAL_COMPACTION_APPROVAL",
   ] as const;
   for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex -= 1) {
     const message = messages[messageIndex] ?? "";
@@ -355,6 +357,19 @@ function approval(request: MockModelRequest) {
     }, "eval-risky-bash");
   }
   return "APPROVAL_COMPLETED";
+}
+
+function compactionApproval(request: MockModelRequest) {
+  if (!request.messages.some((message) => message.text.includes("HOST_CONTEXT_FOR_APPROVAL"))) {
+    return "HOST_CONTEXT_MISSING";
+  }
+  if (!resultById(request, "eval-compaction-approval")) {
+    return {
+      ...tool("bash", { command: "false && git push origin main; printf APPROVED" }, "eval-compaction-approval"),
+      usage: { inputTokens: 14_900, outputTokens: 10 },
+    };
+  }
+  return { text: "COMPACTION_APPROVAL_COMPLETED", usage: { inputTokens: 5_000, outputTokens: 10 } };
 }
 
 function contextStore(request: MockModelRequest) {

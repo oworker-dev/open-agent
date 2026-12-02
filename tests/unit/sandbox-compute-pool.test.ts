@@ -150,3 +150,42 @@ test("rejects invalid pool configuration before allocating compute", () => {
     for (const value of [0, -1, NaN, Infinity, 0.5]) assert.throws(() => createSandboxComputePool({ ...config, [property]: value }), /Invalid sandbox pool/);
   }
 });
+
+test("queued sessions reclaim idle compute without waiting for the warm retention timeout", async () => {
+  const pool = createSandboxComputePool({ ...config, idleTimeoutMs: 60_000 });
+  let stopped = 0;
+  const first = await pool.open("warm", async () => connection(), async () => { stopped++; });
+  await first.close?.();
+  const next = await pool.open("queued", async () => connection(), async () => {});
+  assert.equal(stopped, 1);
+  assert.equal(getSandboxAdmissionStats()?.activeSessions, 1);
+  await next.stop(); await next.close?.();
+});
+
+test("an active connection yields compute after closing when another session is waiting", async () => {
+  const pool = createSandboxComputePool({ ...config, idleTimeoutMs: 60_000 });
+  let stopped = false;
+  const first = await pool.open("active", async () => connection(), async () => { stopped = true; });
+  const queued = pool.open("waiting", async () => connection(), async () => {});
+  await delay(1);
+  assert.equal(stopped, false);
+  await first.close?.();
+  const next = await queued;
+  assert.equal(stopped, true);
+  await next.stop(); await next.close?.();
+});
+
+test("pressure reclaim waits for backend confirmation and preserves a failed stop permit", async () => {
+  const pool = createSandboxComputePool({ ...config, timeoutMs: 30, idleTimeoutMs: 60_000, onIdleError: () => {} });
+  let stopped = false;
+  let fail = true;
+  const first = await pool.open("warm", async () => connection(), async () => { if (fail) throw new Error("backend unavailable"); stopped = true; });
+  await first.close?.();
+  await Promise.all([assert.rejects(pool.open("waiting", async () => connection(), async () => {}), SandboxAdmissionError), delay(40)]);
+  assert.equal(stopped, false);
+  assert.equal(getSandboxAdmissionStats()?.activeSessions, 1);
+  fail = false;
+  const next = await pool.open("retry", async () => connection(), async () => {});
+  assert.equal(stopped, true);
+  await next.stop(); await next.close?.();
+});

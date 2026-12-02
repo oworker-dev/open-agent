@@ -84,7 +84,7 @@ test("adjacent provider input snapshots coalesce behind a slow durable writer", 
   assert.equal(events[1]?.data.delta, "ab");
 });
 
-test("character-granular tool input stays near-linear with a fast durable writer", async () => {
+test("character-granular tool input batches even with a fast durable writer", async () => {
   const events: SessionEvent[] = [];
   const emitter = createOrderedStreamEmitter(async (event) => {
     events.push(...(Array.isArray(event) ? event : [event]) as SessionEvent[]);
@@ -98,7 +98,7 @@ test("character-granular tool input stays near-linear with a fast durable writer
   await emitter.closeAndDrain();
 
   const inputEvents = events.filter((event) => event.type === "call.input");
-  assert.ok(inputEvents.length <= input.length + 1);
+  assert.ok(inputEvents.length <= Math.ceil(input.length / 32), "a fast writer should still receive batched input");
   assert.equal(inputEvents.map((event) => event.data.delta).join(""), input);
   assert.ok(
     Buffer.byteLength(JSON.stringify(inputEvents)) < input.length * 200,

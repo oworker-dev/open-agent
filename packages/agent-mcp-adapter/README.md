@@ -1,5 +1,7 @@
 # `@oworker/open-agent-mcp-adapter`
 
+> 文档入口：[MCP adapter 接入](../../docs/public/capabilities/mcp.md) · [完整开发者指南](../../docs/public/index.md) · [安装与版本限制](../../docs/public/installation.md)。API 与示例以当前源码 revision 为准，同包号旧归档不保证包含工作区新增能力。
+
 This package is a host-neutral factory for a reviewed, build-time Eve MCP
 connection. It does not dynamically turn administrator metadata into network
 code.

@@ -324,6 +324,7 @@ function parseTranscriptWindow(value) {
         typeof value.hasMoreBefore !== "boolean")
         return undefined;
     return {
+        ...(typeof value.compacted === "boolean" ? { compacted: value.compacted } : {}),
         endIndex: value.endIndex,
         hasMoreBefore: value.hasMoreBefore,
         startIndex: value.startIndex,
@@ -523,6 +524,48 @@ export function threadEventCursor(event) {
     if (event.meta.next !== undefined)
         return event.meta.next;
     return event.meta.endOfLine === false ? undefined : event.meta.position.line + 1;
+}
+export function hasThreadEventCheckpoint(thread) {
+    const { events, session, transcriptWindow: window } = thread;
+    if (!events.length)
+        return session.streamIndex === 0;
+    const last = events.at(-1);
+    if (threadEventCursor(last) !== session.streamIndex)
+        return false;
+    if (window?.compacted)
+        return true;
+    if (window?.compacted === false && window.hasMoreBefore)
+        return false;
+    const first = events[0];
+    if (!window?.hasMoreBefore && (first.type !== "session.started" || first.meta.position.line !== 0))
+        return false;
+    let { line, index } = first.meta.position;
+    if (!window?.hasMoreBefore && index !== 0)
+        return false;
+    for (const event of events) {
+        if (event.meta.position.line !== line || event.meta.position.index !== index)
+            return false;
+        const next = threadEventCursor(event);
+        if (next === undefined)
+            index += 1;
+        else {
+            line = next;
+            index = 0;
+        }
+    }
+    return true;
+}
+export function mergeTranscriptWindows(current, earlier) {
+    const compacted = current.compacted === undefined && earlier.compacted === undefined
+        ? undefined
+        : current.compacted === true && earlier.compacted === true;
+    return {
+        ...(compacted === undefined ? {} : { compacted }),
+        endIndex: Math.max(current.endIndex, earlier.endIndex),
+        hasMoreBefore: earlier.hasMoreBefore,
+        startIndex: earlier.startIndex,
+        total: Math.max(current.total, earlier.total),
+    };
 }
 function hasEventIdentity(events, event) {
     const identity = eventIdentity(event);

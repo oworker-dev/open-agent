@@ -1,7 +1,7 @@
 import { defineState, type SessionContext } from "eve/context";
 import { createAgentHostCapabilityClient } from "@oworker/open-agent-host/client";
 import type { AgentHostInvocationIdentity } from "@oworker/open-agent-contracts/host";
-import type { AgentHostCapabilityDescriptor } from "@oworker/open-agent-contracts/host-capability";
+import type { AgentHostCapabilityDescriptor, AgentHostCapabilityInvokeResponse } from "@oworker/open-agent-contracts/host-capability";
 import type { JsonValue } from "@oworker/open-agent-contracts/agent-run";
 import { allowedHostCapabilities, readAgentRunPolicy } from "./run-policy.ts";
 
@@ -108,7 +108,7 @@ export async function invokeHostCapability(
     readonly correlationId?: string;
   },
   signal?: AbortSignal,
-): Promise<JsonValue> {
+): Promise<AgentHostCapabilityInvokeResponse> {
   const allowed = allowedHostCapabilities(session);
   if (allowed && !allowed.has(input.capability)) {
     throw new Error(
@@ -125,7 +125,7 @@ export async function invokeHostCapability(
     sessionId: session.session.id,
     ...(input.correlationId ? { correlationId: input.correlationId } : {}),
   }, { signal });
-  return response.output;
+  return response;
 }
 
 function hostClient(session: SessionContext) {

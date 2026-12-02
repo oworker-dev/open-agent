@@ -46,6 +46,7 @@ export function createSandboxComputePool(options: {
     }).catch(() => undefined);
     return result;
   }
+  const reclaiming = new Set<string>();
   let active = 0;
   const publish = () => { latestStats = { activeSessions: active, limit: options.maxActive, queuedSessions: waiters.length }; };
   publish();
@@ -58,8 +59,30 @@ export function createSandboxComputePool(options: {
         if (index >= 0) waiters.splice(index, 1);
         publish(); reject(new SandboxAdmissionError(options.timeoutMs));
       }, options.timeoutMs) };
-      waiter.timer.unref?.(); waiters.push(waiter); publish();
+      waiter.timer.unref?.(); waiters.push(waiter); publish(); reclaimIdle();
     });
+  }
+  /** Retain warm compute while capacity is free; yield idle compute to queued sessions. */
+  function reclaimIdle() {
+    let needed = waiters.length - reclaiming.size;
+    for (const [id, entry] of entries) {
+      if (needed <= 0) break;
+      if (entry.references !== 0 || !entry.timer || entry.stopping || reclaiming.has(id)) continue;
+      needed--;
+      reclaiming.add(id);
+      void exclusive(id, async () => {
+        // A resume may have been queued before the reclaim operation.
+        if (entries.get(id) !== entry || entry.references !== 0 || !entry.timer || !waiters.length) return;
+        clearTimeout(entry.timer);
+        const operation = entry.admitted.then(entry.stop);
+        entry.stopping = operation;
+        try { await operation; release(id, entry); }
+        finally { entry.stopping = undefined; }
+      }).catch((error) => {
+        options.onIdleError?.(error, id);
+        idle(id, entry, false);
+      }).finally(() => { reclaiming.delete(id); });
+    }
   }
   function release(id: string, entry: Entry) {
     if (entries.get(id) !== entry) return;
@@ -82,7 +105,7 @@ export function createSandboxComputePool(options: {
       }
     });
   }
-  function idle(id: string, entry: Entry) {
+  function idle(id: string, entry: Entry, allowReclaim = true) {
     if (entries.get(id) !== entry || entry.references !== 0 || entry.stopping) return;
     if (entry.timer) clearTimeout(entry.timer);
     entry.timer = setTimeout(() => {
@@ -96,6 +119,7 @@ export function createSandboxComputePool(options: {
       }).catch((error) => options.onIdleError?.(error, id));
     }, options.idleTimeoutMs);
     entry.timer.unref?.();
+    if (allowReclaim && waiters.length) reclaimIdle();
   }
   function open<E extends object>(id: string, connect: () => Promise<SandboxConnection<E>>, stopCompute: () => Promise<void>): Promise<SandboxConnection<E>> {
     return exclusive(id, async () => {
@@ -108,6 +132,7 @@ export function createSandboxComputePool(options: {
       try { await current.admitted; }
       catch (error) { if (entries.get(id) === current) entries.delete(id); throw error; }
       if (current.timer) clearTimeout(current.timer);
+      current.timer = undefined;
       let connection: SandboxConnection<E>;
       try { connection = await connect(); }
       catch (error) {

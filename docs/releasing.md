@@ -1,5 +1,7 @@
 # Release Runbook
 
+> 历史与专题资料：本文保留实现背景和当时证据，可能包含旧版本行为。当前使用方式见[开发者文档](public/index.md)，维护与发布见[内部手册](internal/index.md)，当前任务状态见 APCC。
+
 The repository publishes immutable GitHub prerelease artifacts while the npm
 packages remain private. A license and stable public package policy are separate
 product-owner decisions; do not infer them from this automation.
@@ -60,8 +62,8 @@ remain immutable; corrections use the next prerelease version.
 
 The deployment manifest must include the mailbox worker alongside Agent Web and
 Eve. Release smoke checks must prove that a follow-up submitted while a turn is
-running survives a page close, is delivered only at `session.waiting`, produces
-one durable `message.received`, and does not call the browser's Eve continuation
+running survives a page close, is consumed at a safe runtime boundary, produces
+one durable `delivery.consumed` receipt, and does not call the browser's Eve continuation
 route. A successful Web build without the worker is incomplete for hosts that
 enable follow-ups.
 

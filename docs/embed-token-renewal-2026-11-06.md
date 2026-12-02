@@ -1,5 +1,7 @@
 # Embed 续签保留会话状态
 
+> 历史与专题资料：本文保留实现背景和当时证据，可能包含旧版本行为。当前使用方式见[开发者文档](public/index.md)，维护与发布见[内部手册](internal/index.md)，当前任务状态见 APCC。
+
 对应问题报告：`/root/projects/saas/docs/internal/open-agent-embed-session-reset-on-token-refresh.md`。
 
 ## 已验证根因

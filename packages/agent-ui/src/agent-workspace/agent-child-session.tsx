@@ -17,7 +17,7 @@ import type {
   AgentWorkspaceMailbox,
 } from "./contracts.js";
 import type { AgentLocale } from "./i18n.js";
-import { AGENT_THREAD_STORAGE_VERSION, appendThreadEventIndexed, eventIdentity, threadEventCursor, compactThreadEvents, type AgentThreadCollection, type AgentThreadStorage } from "./thread-storage.js";
+import { AGENT_THREAD_STORAGE_VERSION, appendThreadEventIndexed, compactThreadEvents, eventIdentity, hasThreadEventCheckpoint, mergeTranscriptWindows, threadEventCursor, type AgentThreadCollection, type AgentThreadStorage } from "./thread-storage.js";
 
 /**
  * Child sessions intentionally use the same thread controller and assistant-ui
@@ -226,46 +226,31 @@ export function AgentChildSessionView({
           const storedCollection = await threadStorage.load(childStorageKey);
           storedThread = storedCollection.threads.find((candidate) => candidate.id === sessionId);
         }
-        // A host without the event-window contract (or a brand-new child with
-        // no checkpoint) retains the Eve snapshot compatibility path. Once a
-        // first checkpoint is written, subsequent opens use the bounded path.
-        const snapshot = storedWindow
-          ? undefined
-          : await readChildSnapshot(session, controller.signal);
+        const checkpoint = storedThread && storedWindow
+          ? { ...storedThread, transcriptWindow: storedWindow }
+          : undefined;
+        const recovered = checkpoint && hasThreadEventCheckpoint(checkpoint)
+          ? checkpoint
+          : await session.snapshot({ signal: controller.signal });
         if (disposed) return;
         const childDefaults = storedThread?.preferences ?? preferences;
-        const initialEvents = storedWindow
-          ? storedThread?.events ?? []
-          : snapshot?.events ?? [];
-        const initialSession = storedWindow
-          ? {
-              ...(storedThread?.session ?? {}),
-              sessionId,
-              // Never trust a stale metadata cursor when the bounded window
-              // is the authoritative prefix currently materialized in memory.
-              streamIndex: storedWindow.endIndex,
-            }
-          : snapshot!.session;
+        const reusedWindow = recovered === checkpoint ? storedWindow : undefined;
         const hydratedThread: AgentThread = {
           ...createChildThread(sessionId, preferences),
           ...(storedThread ? persistedChildControls(storedThread) : {}),
-          events: initialEvents,
+          events: recovered.events,
           id: sessionId,
           preferences: childDefaults,
-          ...(storedWindow ? { transcriptWindow: storedWindow } : {}),
-          session: initialSession,
-          status: statusFromEvents(initialEvents),
+          ...(reusedWindow ? { transcriptWindow: reusedWindow } : {}),
+          session: { ...recovered.session, sessionId },
+          status: statusFromEvents(recovered.events),
           updatedAt: Date.now(),
         };
         setThread(hydratedThread);
         threadRef.current = hydratedThread;
-        if (storedWindow || !initialEvents.length || !isChildSnapshotBoundary(initialEvents.at(-1)!)) followChild(hydratedThread);
-        // A child has no parent-side transcript window API of its own. Write
-        // the first checkpoint immediately after snapshot hydration so future
-        // opens use the bounded event-window path instead of replaying Eve
-        // from index zero. Subsequent changes remain coalesced by the normal
-        // checkpoint scheduler.
-        if (!storedWindow) schedulePersistedChild(hydratedThread);
+        const lastEvent = recovered.events.at(-1);
+        if (reusedWindow || !lastEvent || !isChildSnapshotBoundary(lastEvent)) followChild(hydratedThread);
+        if (!reusedWindow) schedulePersistedChild(hydratedThread);
       } catch (error: unknown) {
         if (disposed || controller.signal.aborted) return;
         setLoadError(error instanceof Error ? error.message : "The sub-agent history could not be loaded.");
@@ -309,12 +294,7 @@ export function AgentChildSessionView({
         return {
           ...latest,
           events: compactThreadEvents([...loaded.thread.events, ...latest.events]),
-          transcriptWindow: {
-            endIndex: Math.max(latestWindow.endIndex, loaded.window.endIndex),
-            hasMoreBefore: loaded.window.hasMoreBefore,
-            startIndex: loaded.window.startIndex,
-            total: Math.max(latestWindow.total, loaded.window.total),
-          },
+          transcriptWindow: mergeTranscriptWindows(latestWindow, loaded.window),
           updatedAt: Date.now(),
         };
       });
@@ -379,21 +359,6 @@ function persistedChildControls(thread: AgentThread): Pick<AgentThread,
     ...(thread.retainedContext ? { retainedContext: thread.retainedContext } : {}),
     queuedTurns: thread.queuedTurns,
   };
-}
-
-/**
- * Eve snapshots are the authoritative hydration path. Older Eve runtimes and
- * proxies that strip x-eve-stream-tail-index cannot satisfy the bounded
- * snapshot contract, so read one non-reconnecting stream as a compatibility
- * fallback. The fallback stops at a durable session boundary and never starts
- * a second live reader. Cursor recovery below follows unfinished work;
- * AgentThreadView owns streaming for subsequent user submissions.
- */
-async function readChildSnapshot(
-  session: NonNullable<ReturnType<typeof attachAgentSession>>,
-  signal: AbortSignal,
-): Promise<{ readonly events: readonly SessionStreamEvent[]; readonly session: { readonly sessionId: string; readonly streamIndex: number } }> {
-  return await session.snapshot({ signal });
 }
 
 function isChildSnapshotBoundary(event: SessionStreamEvent): boolean {

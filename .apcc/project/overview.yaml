@@ -1,0 +1,3 @@
+name: Open Agent
+summary: 基于 Eve 的独立智能体运行服务与宿主集成 SDK，提供持久会话、工具执行、React 工作区和 Headless API，保持宿主业务与通用底座分离。
+docPath: shared/概览.md

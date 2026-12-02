@@ -1,5 +1,7 @@
 # Single-server capacity report
 
+> 历史与专题资料：本文保留实现背景和当时证据，可能包含旧版本行为。当前使用方式见[开发者文档](public/index.md)，维护与发布见[内部手册](internal/index.md)，当前任务状态见 APCC。
+
 This is a measured baseline for the current preview topology. It is not a
 promise of public capacity and it does not equate idle browser users with
 simultaneous Agent execution.

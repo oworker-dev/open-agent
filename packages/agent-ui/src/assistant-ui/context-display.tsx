@@ -90,9 +90,8 @@ const getBarColor = (percent: number): string => {
 type ContextDisplayContextValue = {
   interaction: "hover" | "touch";
   labels: ContextDisplayLabels;
-  usage: ExtendedThreadTokenUsage | undefined;
   sessionUsage: ExtendedThreadTokenUsage | undefined;
-  totalTokens: number;
+  totalTokens: number | undefined;
   percent: number;
   modelContextWindow: number;
   open: boolean;
@@ -148,13 +147,12 @@ function ContextDisplayRootBase({
   sessionUsage: ExtendedThreadTokenUsage | undefined;
 }) {
   const threadId = useAuiState((s) => s.threadListItem.id);
-  const rawTokens = usage?.totalTokens ?? 0;
+  const rawTokens = usage?.totalTokens;
   const [interaction, setInteraction] = useState<"hover" | "touch">("hover");
   const [open, setOpen] = useState(false);
   const [tokenState, setTokenState] = useState({
     threadId,
-    totalTokens: rawTokens > 0 ? rawTokens : 0,
-    usage,
+    totalTokens: rawTokens,
   });
 
   useEffect(() => {
@@ -173,21 +171,19 @@ function ContextDisplayRootBase({
       if (prev.threadId !== threadId) {
         return {
           threadId,
-          totalTokens: rawTokens > 0 ? rawTokens : 0,
-          usage,
+          totalTokens: rawTokens,
         };
       }
-      if (rawTokens > 0 && rawTokens !== prev.totalTokens) {
-        return { ...prev, totalTokens: rawTokens, usage };
-      }
-      if (usage !== prev.usage) {
-        return { ...prev, usage };
+      if (usage !== undefined && rawTokens !== prev.totalTokens) {
+        return { threadId, totalTokens: rawTokens };
       }
       return prev;
     });
   }, [threadId, rawTokens, usage]);
 
-  const totalTokens = tokenState.totalTokens;
+  const totalTokens = usage === undefined && tokenState.threadId === threadId
+    ? tokenState.totalTokens
+    : rawTokens;
   const percent = getUsagePercent(totalTokens, modelContextWindow);
   const labels = useMemo(
     () => ({ ...defaultLabels, ...labelOverrides }),
@@ -198,7 +194,6 @@ function ContextDisplayRootBase({
     () => ({
       interaction,
       labels,
-      usage: tokenState.usage,
       sessionUsage,
       totalTokens,
       percent,
@@ -206,7 +201,7 @@ function ContextDisplayRootBase({
       open,
       setOpen,
     }),
-    [interaction, labels, modelContextWindow, open, percent, sessionUsage, tokenState.usage, totalTokens],
+    [interaction, labels, modelContextWindow, open, percent, sessionUsage, totalTokens],
   );
 
   return (
@@ -323,7 +318,7 @@ function ContextDisplayContent({
       <div className="flex items-baseline justify-between gap-6 whitespace-nowrap">
         <span className="font-medium">{labels.contextUsage}</span>
         <span className="text-muted-foreground tabular-nums">
-          {formatTokenCount(Math.min(totalTokens, modelContextWindow))} {labels.of}{" "}
+          {totalTokens === undefined ? "–" : formatTokenCount(totalTokens)} {labels.of}{" "}
           {formatTokenCount(modelContextWindow)}
         </span>
       </div>
@@ -331,7 +326,7 @@ function ContextDisplayContent({
         <div
           className={cn(
             "h-full w-(--usage-width) rounded-full transition-[width] duration-300",
-            totalTokens > 0 && "min-w-1",
+            percent > 0 && "min-w-1",
             getBarColor(percent),
           )}
           style={{ "--usage-width": `${percent}%` } as React.CSSProperties}
@@ -471,7 +466,7 @@ function BarVisual() {
         />
       </div>
       <span className="text-muted-foreground text-[10px] tabular-nums">
-        {formatTokenCount(totalTokens)} ({Math.round(percent)}%)
+        {totalTokens === undefined ? "–" : `${formatTokenCount(totalTokens)} (${Math.round(percent)}%)`}
       </span>
     </div>
   );
@@ -502,7 +497,7 @@ function TextVisual() {
 
   return (
     <>
-      {formatTokenCount(totalTokens)} / {formatTokenCount(modelContextWindow)}
+      {totalTokens === undefined ? "–" : formatTokenCount(totalTokens)} / {formatTokenCount(modelContextWindow)}
     </>
   );
 }

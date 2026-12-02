@@ -1,6 +1,7 @@
 import type {
   AgentSessionHistory,
   AgentSessionOperationReceipt,
+  AgentSessionOperationState,
   AgentSessionSteerRequest,
 } from "@oworker/open-agent-contracts/agent-session";
 import type { AgentClientHeaders } from "./agent-run-client.js";
@@ -49,10 +50,24 @@ export function createAgentSessionControlClient(
     async steer(sessionId, input) {
       const url = sessionUrl(baseUrl, sessionId);
       const response = await request(fetchImplementation, options, url, {
-        body: JSON.stringify({ action: "steer", sessionId, ...input }),
+        body: JSON.stringify({ ...input, action: "steer", operationKind: "steer", sessionId: assertSessionId(sessionId) }),
         method: "POST",
       });
-      return await readJson<AgentSessionOperationReceipt>(response);
+      const body = await readJson<unknown>(response);
+      const item = isRecord(body) && body.ok === true ? body.item : undefined;
+      if (
+        !isRecord(item) ||
+        typeof item.itemId !== "string" || !item.itemId.trim() ||
+        item.operationId !== input.operationId ||
+        item.clientMessageId !== input.clientMessageId
+      ) throw new Error("Agent session control returned an invalid steering receipt.");
+      return {
+        ok: true,
+        operationId: input.operationId,
+        clientMessageId: input.clientMessageId,
+        itemId: item.itemId,
+        status: operationState(item.status),
+      };
     },
     async cancel(sessionId) {
       const url = sessionUrl(baseUrl, sessionId);
@@ -63,6 +78,22 @@ export function createAgentSessionControlClient(
       return await readJson<AgentSessionOperationReceipt>(response);
     },
   };
+}
+
+function operationState(value: unknown): AgentSessionOperationState {
+  switch (value) {
+    case "queued":
+    case "delivering":
+    case "accepted":
+    case "committed":
+    case "failed":
+    case "cancelled":
+      return value;
+    case "submission-ambiguous":
+      return "ambiguous";
+    default:
+      throw new Error("Agent session control returned an invalid steering receipt status.");
+  }
 }
 
 async function request(

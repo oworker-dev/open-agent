@@ -1,3 +1,17 @@
+import { parseAgentHostDeliverables } from "@oworker/open-agent-contracts/host-capability";
+export function hostDeliverablesForMessage(message) {
+    const items = new Map();
+    for (const part of message.parts) {
+        if (part.type !== "tool" || part.name !== "host_invoke" || part.state !== "completed" || !isRecord(part.output))
+            continue;
+        for (const item of parseAgentHostDeliverables(part.output.deliverables) ?? []) {
+            const key = JSON.stringify([item.id, item.version]);
+            if (!items.has(key))
+                items.set(key, { kind: "host", ...item });
+        }
+    }
+    return [...items.values()];
+}
 export function publicationVersionLabel(version) {
     const label = version?.trim();
     if (!label)

@@ -12,14 +12,14 @@ export type { AgentRuntimeConfigSnapshot } from "@oworker/open-agent-contracts/r
 export const DEFAULT_AGENT_RUNTIME_CONFIG: AgentRuntimeConfigSnapshot = {
   contractVersion: AGENT_RUNTIME_CONFIG_CONTRACT_VERSION,
   id: "standalone-default",
-  version: "0.1.0",
+  version: "0.1.1",
   defaultModelId: "gpt-6.1-sol",
   models: [
     {
       id: "gpt-6.1-sol",
       providerModelId: "gpt-6.1-sol",
       label: "GPT-6.1 Sol",
-      contextWindowTokens: 1_050_000,
+      contextWindowTokens: 256_000,
       maxOutputTokens: 128_000,
       reasoningLevels: ["low", "medium", "high", "xhigh", "max"],
       defaultReasoning: "high",

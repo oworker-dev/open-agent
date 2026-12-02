@@ -56,20 +56,21 @@ test("terminal state and missing history remain distinct from an idle live sessi
   await assert.rejects(inspectMailboxBoundary(reader("boundary-missing", [])), /no recorded history/);
 });
 
-for (const failedAt of ["admission", "receipt"] as const) {
+for (const failedAt of ["admission", "follow"] as const) {
   test(`reset reconciles a lost ${failedAt} response only after recorded session termination`, async () => {
     const transportError = new Error("The stream ended before the accepted delivery settled.");
     let events = line(0, { type: "session.started", data: {} });
     const session = {
       ...reader(`reset-lost-${failedAt}`, events),
-      async *stream(options: { startIndex?: number } = {}) {
+      async *stream(options: { startIndex?: number; follow?: boolean } = {}) {
+        if (options.follow && failedAt === "follow") throw transportError;
         yield* events.filter(event => event.meta.position.line >= (options.startIndex ?? 0));
       },
       async reset() {
         if (events.length > 1) throw new Error("Session is no longer active");
         events = [...events, ...line(1, { type: "session.ended", data: { outcome: "completed" } })];
         if (failedAt === "admission") throw transportError;
-        return { async result() { throw transportError; } };
+        return { deliveryId: "reset" };
       },
     } as unknown as Parameters<typeof resetMailboxSession>[0];
     await inspectMailboxBoundary(session);
@@ -90,14 +91,58 @@ for (const history of ["waiting", "missing", "unreadable"] as const) {
   });
 }
 
-test("reset preserves explicit receipt failures and successful acknowledgements", async () => {
-  const failure = { status: "failed", error: { code: "RESET_FAILED", message: "Reset rejected" } };
-  let result: unknown = failure;
+test("reset follows a delayed retirement commit instead of consuming the non-following receipt", async () => {
+  let confirmed = false;
   const session = {
-    ...reader("reset-acknowledged", []),
-    async reset() { return { async result() { return result; } }; },
+    id: "reset-delayed-commit",
+    async reset(options: { reason?: string }) {
+      assert.equal(options.reason, "closed-by-owner");
+      return { deliveryId: "reset", async result() { throw new Error("Receipt tail precedes retirement"); } };
+    },
+    async *stream(options: { startIndex: number; follow: boolean; signal: AbortSignal }) {
+      assert.equal(options.startIndex, -1);
+      assert.equal(options.follow, true);
+      assert.ok(options.signal);
+      yield* line(0, { type: "delivery.settled", data: { deliveryId: "unrelated", outcome: "applied" } });
+      await new Promise(resolve => setImmediate(resolve));
+      confirmed = true;
+      yield* line(1,
+        { type: "delivery.settled", data: { deliveryId: "reset", outcome: "applied" } },
+        { type: "session.ended", data: { outcome: "completed" } },
+      );
+    },
   } as unknown as Parameters<typeof resetMailboxSession>[0];
-  assert.equal(await resetMailboxSession(session), failure);
-  result = { status: "applied" };
   assert.deepEqual(await resetMailboxSession(session, "closed-by-owner"), { status: "reset" });
+  assert.equal(confirmed, true);
 });
+
+test("reset reads the whole commit before accepting retirement and preserves an explicit failure", async () => {
+  const session = {
+    id: "reset-failed-commit",
+    async reset() { return { deliveryId: "reset" }; },
+    async *stream() {
+      yield* line(1,
+        { type: "session.ended", data: { outcome: "completed" } },
+        { type: "delivery.settled", data: { deliveryId: "reset", outcome: "failed" } },
+      );
+    },
+  } as unknown as Parameters<typeof resetMailboxSession>[0];
+  assert.deepEqual(await resetMailboxSession(session), {
+    status: "failed",
+    error: { code: "session_reset_failed", message: "The Agent session reset was failed." },
+  });
+});
+
+for (const history of ["applied-only", "unrelated", "partial"] as const) {
+  test(`reset requires committed retirement when following history is ${history}`, async () => {
+    const events = history === "partial"
+      ? line(1, { type: "session.ended", data: { outcome: "completed" } }, { type: "delivery.settled", data: { deliveryId: "reset", outcome: "applied" } }).slice(0, 1)
+      : line(1, { type: "delivery.settled", data: { deliveryId: history === "unrelated" ? "other" : "reset", outcome: "applied" } });
+    const session = {
+      ...reader(`reset-unconfirmed-${history}`, [ ...line(0, { type: "session.started", data: {} }), ...events ]),
+      async reset() { return { deliveryId: "reset" }; },
+      async *stream() { yield* line(0, { type: "session.started", data: {} }); yield* events; },
+    } as unknown as Parameters<typeof resetMailboxSession>[0];
+    await assert.rejects(resetMailboxSession(session), /without confirming session retirement/);
+  });
+}

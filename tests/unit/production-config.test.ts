@@ -248,17 +248,27 @@ test("rejects standard egress on Docker and trusted egress for multi-tenant prod
   assert.ok(multiTenantTrusted.some((item) => item.code === "sandbox-network-policy-trusted-multi-tenant"));
 });
 
-test("rejects insecure origins, partial Host tools, and colliding queue prefix", () => {
+test("rejects insecure origins, partial Host tools, and the default Workflow queue prefix", () => {
   const diagnostics = inspectProductionConfiguration({
     ...validEnvironment,
     AGENT_EMBED_ALLOWED_ORIGINS: "http://muses.example.com/path",
     AGENT_HOST_TOOLS_URL: "https://muses.example.com/api/studio/agent-host-tools",
-    WORKFLOW_POSTGRES_JOB_PREFIX: "muses_",
+    WORKFLOW_POSTGRES_JOB_PREFIX: "workflow_",
   }, "24.18.1");
   const codes = diagnostics.filter((diagnostic) => diagnostic.level === "error").map((item) => item.code);
   assert.ok(codes.includes("embed-origin"));
   assert.ok(codes.includes("host-tools-pair"));
   assert.ok(codes.includes("workflow-job-prefix"));
+});
+
+test("allows a custom queue prefix with an isolation warning", () => {
+  const diagnostics = inspectProductionConfiguration({
+    ...validEnvironment,
+    WORKFLOW_POSTGRES_JOB_PREFIX: "muses_",
+  }, "24.18.1");
+  assert.deepEqual(diagnostics.map(({ code, level }) => ({ code, level })), [
+    { code: "workflow-job-prefix-convention", level: "warning" },
+  ]);
 });
 
 test("allows automatic sandbox discovery only outside production", () => {
@@ -457,7 +467,7 @@ test("allows a loopback Muses Provider broker but rejects plaintext remote Provi
 });
 
 test("bounds the test-only context window override", () => {
-  assert.equal(readAgentEvalContextWindowTokens({}), 1_050_000);
+  assert.equal(readAgentEvalContextWindowTokens({}), 256_000);
   assert.equal(
     readAgentEvalContextWindowTokens({ AGENT_EVAL_CONTEXT_WINDOW_TOKENS: "4096" }),
     4_096,
