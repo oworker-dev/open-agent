@@ -34,6 +34,7 @@ jobs:
         env:
           AGENT_WEB_URL: http://127.0.0.1:3000
           AGENT_DATABASE_URL: postgresql://fixture:fixture@127.0.0.1:1/browser_fixture
+          AGENT_PROVIDER_MODE: mock
           # The browser fixture supplies Eve responses. Skip starting the
           # embedded production runtime, which requires a durable database.
           EVE_NEXT_PRODUCTION_ORIGIN: http://127.0.0.1:1
